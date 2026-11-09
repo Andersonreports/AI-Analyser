@@ -17,6 +17,7 @@ from .phenotype import extract_from_text, indication_genes, validate_terms
 from .qc import compute_qc
 from .resources import kb as load_kb
 from .vcf import iter_records, read_header
+from .cnv import cnv_calls_from_dicts, cnv_report_text, parse_cnv_calls, run_cnvkit
 from .report_text import CNV_NEGATIVE, RECOMMENDATIONS_NEGATIVE
 from .variants import clinvar_pathogenic, record_to_variants, worth_keeping
 
@@ -43,6 +44,7 @@ STEPS = [
     ("annotate", "Normalise & annotate", "Standardising variant calls and adding population frequency, clinical and predicted-impact data"),
     ("parse", "Parse variants", "Reading annotated calls and genotypes"),
     ("qc", "Quality control", "Checking sample quality, genetic sex and relatedness"),
+    ("cnv", "CNV analysis", "Calling copy number variants from BAM file(s) using CNVkit"),
     ("prioritise", "Prioritise & classify", "Ranking variants by inheritance pattern, phenotype fit and classification guidelines"),
     ("ai", "AI interpretation", "Drafting findings, result flag and report text"),
     ("review", "Genome analyst review", "Confirm findings, flag and interpretation"),
@@ -154,6 +156,30 @@ def _run_full(db, case: Case) -> None:
     for w in qc["warnings"]:
         _event(db, case, "warning", w)
 
+    # 5b. CNV analysis — optional, only when BAM path(s) provided -------------
+    cnv_calls_by_role: dict[str, list] = {}
+    has_bam = any(getattr(case.sample(r), "bam_path", None) for r in roles if case.sample(r))
+    if has_bam:
+        _stage(db, case, "cnv")
+        for role in roles:
+            s = case.sample(role)
+            bam = getattr(s, "bam_path", None) if s else None
+            if not bam:
+                continue
+            _event(db, case, "info", f"Running CNV analysis for {role} from {Path(bam).name}")
+            try:
+                call_cns = run_cnvkit(Path(bam), work, log_file, role)
+                calls = parse_cnv_calls(call_cns, s.sex) if call_cns else []
+                cnv_calls_by_role[role] = [c.to_dict() for c in calls]
+                sig = sum(1 for c in calls if c.significance == "likely_significant")
+                if calls:
+                    _event(db, case, "info",
+                           f"CNV analysis ({role}): {len(calls)} calls, {sig} potentially significant")
+                else:
+                    _event(db, case, "info", f"CNV analysis ({role}): no CNVs above threshold")
+            except Exception as exc:  # noqa: BLE001 - CNV failure must never abort SNV analysis
+                _event(db, case, "warning", f"CNV analysis failed for {role} (non-fatal): {exc}")
+
     # 6. analysis -----------------------------------------------------------------
     _stage(db, case, "prioritise")
     results: dict = {"warnings": warnings,
@@ -188,6 +214,8 @@ def _run_full(db, case: Case) -> None:
         kb, hpo_ids, list((case.phenotype_ai or {}).get("suspected_genes") or []),
         settings.gene_list_size, settings.gene_list_min_score) if case.case_type != "couple" else []
     results["rule_flag"] = flag
+    if cnv_calls_by_role:
+        results["cnv_calls"] = cnv_calls_by_role
     case.rule_flag = flag["flag"]
     case.results = results
     db.commit()
@@ -376,10 +404,27 @@ def _with_report_fields(case: Case, review: dict) -> dict:
     if case.case_type != "couple":
         if review.get("flag") == "NEGATIVE":  # the lab's standard negative-report recommendations
             review["recommendations"] = list(RECOMMENDATIONS_NEGATIVE)
-        review.setdefault("cnv_text", CNV_NEGATIVE)
-        review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
-            "CNV statement is the standard template wording. This tool does not call copy-number variants - "
-            "confirm CNV analysis was performed, or edit the statement."]
+        # Use actual CNV text when BAM analysis was run; fall back to standard template wording
+        all_cnv_dicts: list[dict] = []
+        for role_calls in ((case.results or {}).get("cnv_calls") or {}).values():
+            all_cnv_dicts.extend(role_calls)
+        if all_cnv_dicts:
+            calls = cnv_calls_from_dicts(all_cnv_dicts)
+            review.setdefault("cnv_text", cnv_report_text(calls))
+            # Drop the standard "not analysed" disclaimer — CNVkit was actually run
+            review["reviewer_attention"] = [
+                a for a in review.get("reviewer_attention", [])
+                if "does not call copy-number" not in a
+            ]
+            sig = sum(1 for c in calls if c.significance == "likely_significant")
+            if sig:
+                review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
+                    f"CNV analysis identified {sig} potentially significant call(s) — review the CNV section carefully"]
+        else:
+            review.setdefault("cnv_text", CNV_NEGATIVE)
+            review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
+                "CNV statement is the standard template wording. This tool does not call copy-number variants - "
+                "confirm CNV analysis was performed, or edit the statement."]
     return review
 
 

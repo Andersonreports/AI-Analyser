@@ -101,6 +101,7 @@ function roleCard(role, label) {
       <div><div class="t" data-name>Choose or drop VCF</div><div class="s">.vcf / .vcf.gz &middot; GRCh38</div></div>
       <input type="file" name="${role}_vcf" accept=".vcf,.gz"></label>
     <div style="margin-top:8px"><label class="xs muted" style="font-weight:500">Sample column in VCF (optional)</label><input type="text" name="${role}_vcf_sample" placeholder="auto-detect"></div>
+    <div style="margin-top:8px"><label class="xs muted" style="font-weight:500">BAM file path <span style="font-weight:400">(optional &mdash; for CNV analysis)</span></label><input type="text" name="${role}_bam_path" placeholder="/path/to/sample.bam on this server"></div>
   </div>`;
 }
 

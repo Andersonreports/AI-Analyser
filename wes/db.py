@@ -99,6 +99,7 @@ class Sample(Base):
     collected_on: Mapped[str | None] = mapped_column(String(32), nullable=True)
     vcf_path: Mapped[str] = mapped_column(String(512))
     vcf_sample: Mapped[str] = mapped_column(String(128))
+    bam_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     case: Mapped[Case] = relationship(back_populates="samples")
 

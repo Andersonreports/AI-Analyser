@@ -61,6 +61,7 @@ def tools_available() -> dict[str, bool]:
         "revel": settings.revel.exists(),
         "spliceai": settings.spliceai_snv.exists(),
         "cadd": settings.cadd_snv.exists(),
+        "cnvkit": shutil.which("cnvkit.py") is not None or shutil.which(settings.tool("cnvkit.py")) is not None,
     }
 
 

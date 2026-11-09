@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from .. import ai, pipeline, report
 from ..annotate import tools_available
+from ..cnv import cnvkit_available as _cnvkit_available
 from ..config import settings
 from ..db import Case, Event, Sample, SessionLocal, init_db, now
 from ..resources import kb
@@ -216,7 +217,8 @@ def index(request: Request, db=Depends(get_db), user=Depends(current_user)):
 def system(request: Request, user=Depends(current_user)):
     k = kb()
     return templates.TemplateResponse(request, "system.html", {
-        "tools": tools_available(), "kb_warnings": k.warnings, "genes": len(k.genes),
+        "tools": {**tools_available(), "cnvkit": _cnvkit_available()},
+        "kb_warnings": k.warnings, "genes": len(k.genes),
         "hpo_terms": len(k.ontology.terms) if k.ontology else 0, "ai": ai.available(),
         "settings": settings, "user": user, "nav": "system"})
 
@@ -299,9 +301,11 @@ async def create_case(
         if path is None:
             db.rollback()
             raise HTTPException(400, f"No VCF provided for {role} (upload a per-sample VCF or one combined multi-sample VCF)")
+        bam_raw = str(form.get(f"{role}_bam_path", "")).strip()
         db.add(Sample(
             case_id=case.id, role=role, vcf_path=str(path),
             vcf_sample=str(form.get(f"{role}_vcf_sample", "")).strip(),
+            bam_path=bam_raw or None,
             name=str(form.get(f"{role}_name", "")).strip() or role.capitalize(),
             patient_id=str(form.get(f"{role}_patient_id", "")).strip() or None,
             pin=str(form.get(f"{role}_pin", "")).strip() or None,
