@@ -145,6 +145,14 @@ class Settings:
         return self.resources_dir / "plugins" / "spliceai_scores.raw.indel.hg38.vcf.gz"
 
     @property
+    def cadd_snv(self) -> Path:
+        return self.resources_dir / "plugins" / "whole_genome_SNVs.tsv.gz"
+
+    @property
+    def cadd_indel(self) -> Path:
+        return self.resources_dir / "plugins" / "gnomad.genomes.r4.0.indel.tsv.gz"
+
+    @property
     def hpo_dir(self) -> Path:
         return self.resources_dir / "hpo"
 

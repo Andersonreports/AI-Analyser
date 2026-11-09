@@ -52,6 +52,7 @@ class Case(Base):
     results: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ai_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ai_usage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    agent_log: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     rule_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)
     ai_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)
     final_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)

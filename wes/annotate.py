@@ -60,6 +60,7 @@ def tools_available() -> dict[str, bool]:
         "alphamissense": settings.alphamissense.exists(),
         "revel": settings.revel.exists(),
         "spliceai": settings.spliceai_snv.exists(),
+        "cadd": settings.cadd_snv.exists(),
     }
 
 
@@ -170,6 +171,8 @@ def vep_command(inp: Path, out: Path) -> list[str]:
         cmd += ["--plugin", f"REVEL,file={s.revel}"]
     if s.spliceai_snv.exists() and s.spliceai_indel.exists():
         cmd += ["--plugin", f"SpliceAI,snv={s.spliceai_snv},indel={s.spliceai_indel}"]
+    if s.cadd_snv.exists() and s.cadd_indel.exists():
+        cmd += ["--plugin", f"CADD,snv={s.cadd_snv},indel={s.cadd_indel}"]
     return cmd
 
 

@@ -194,6 +194,7 @@ def _run_full(db, case: Case) -> None:
     _event(db, case, "info", f"Rule-based flag: {flag['flag']} - {flag['reason']}")
 
     _run_ai(db, case)
+    _run_agent_skills(db, case)
 
 
 def _phenotype(db, case: Case, warnings: list[str]) -> None:
@@ -447,6 +448,67 @@ def _rule_finding(v: dict, section: str) -> dict:
         "disease_inheritance": ", ".join((v.get("gene_info") or {}).get("inheritance", [])),
         "phenotype_fit": "not_applicable", "interpretation": "", "acmg": v["acmg"], "include": True,
     }
+
+
+def _run_agent_skills(db, case: Case) -> None:
+    """Run the agent orchestrator on the computed results.
+
+    Executes evaluation-phase skills on ranked candidates and records the
+    full agent execution log in case.agent_log. The main analysis results
+    are unchanged — this is additive provenance tracking.
+    """
+    # Import skills to populate the registry before the agent runs
+    from .agent import AnalysisAgent
+    from .skills import (  # noqa: F401 — imports register skills as side effect
+        acmg_evaluation,
+        cadd_revel,
+        clinvar_evidence,
+        gene_disease,
+        gnomad_analysis,
+        hpo_matching,
+        inheritance_analysis,
+        report_generation,
+        spliceai_analysis,
+        variant_prioritization,
+        vcf_validation,
+        vep_annotation,
+    )
+
+    results = case.results or {}
+    candidates = results.get("candidates", [])
+    hpo_ids = [t["id"] for t in case.hpo_terms if not t.get("excluded")]
+
+    case_info = {
+        "case_id": case.id,
+        "case_type": case.case_type,
+        "clinical_history": case.clinical_history or "",
+        "manual_hpo": case.manual_hpo or [],
+    }
+    runtime_inputs = {
+        "variants": candidates,
+        "candidates": candidates,
+        "case_type": case.case_type,
+        "hpo_ids": hpo_ids,
+        "hpo_terms": case.hpo_terms,
+        "rule_flag": results.get("rule_flag"),
+        "secondary": results.get("secondary", {}),
+        "carrier": results.get("carrier", []),
+    }
+
+    agent = AnalysisAgent()
+    try:
+        agent_result = agent.run(case_info, runtime_inputs)
+        case.agent_log = agent_result
+        db.commit()
+        summary = agent_result["summary"]
+        _event(
+            db, case, "info",
+            f"Agent completed: {summary['successful']}/{summary['total_steps']} steps, "
+            f"{summary['dynamic_steps_added']} dynamic step(s) added",
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Agent execution failed for case %s", case.id)
+        _event(db, case, "warning", f"Agent skill execution failed (non-fatal): {exc}")
 
 
 def _iso(dt) -> str:
