@@ -33,6 +33,9 @@
       {% if case.status == 'review' and case.results %}
       <form class="inline" method="post" action="/cases/{{ case.id }}/rerun-ai" onsubmit="return confirm('Re-run AI interpretation? Reviewer edits will be replaced.')"><button class="ghost" {% if not ai_available %}disabled title="AI assistant not configured"{% endif %}>{{ icon('sparkle') }} Re-run AI</button></form>
       {% endif %}
+      {% if case.status in ('processing', 'queued') %}
+      <form class="inline" method="post" action="/cases/{{ case.id }}/cancel" onsubmit="return confirm('Stop the analysis? You can re-run it once stopped.')"><button class="danger">&#9646;&#9646; Stop</button></form>
+      {% endif %}
       {% if case.status not in ('processing', 'queued', 'approved', 'rejected', 'needs_mapping') %}
       <form class="inline" method="post" action="/cases/{{ case.id }}/run" onsubmit="return confirm('Re-run the full analysis? Reviewer edits will be replaced.')"><button class="ghost">{{ icon('play') }} {{ 'Retry' if case.status == 'failed' else 'Re-analyse' }}</button></form>
       {% endif %}
@@ -68,7 +71,7 @@
 </div>
 {% else %}
 <div class="process-focus">
-  <div class="pulse-ico"><span class="ring"></span><span class="ring r2"></span>{{ icon('dna') }}</div>
+  <div class="pulse-ico"><span class="ring"></span><span class="ring r2"></span><img src="/static/processing-logo.png?v={{ static_version }}" class="proc-logo" alt="Processing"></div>
   <h2 style="margin:16px 0 2px" id="currentStepLabel">Analysing&hellip;</h2>
   <p>This page updates itself &mdash; a full exome usually takes a few minutes. You can close this tab and come back.</p>
 </div>
@@ -87,7 +90,7 @@
   <div class="tabs" id="tabs">
     <button data-tab="overview" class="on">Overview</button>
     <button data-tab="patient">{{ 'Partners' if case.case_type == 'couple' else 'Patient & phenotype' }}</button>
-    <button data-tab="candidates">All variants <span class="count" id="nCand"></span></button>
+    <button data-tab="candidates">Variant evidence <span class="count" id="nCand"></span></button>
     <button data-tab="couple" class="couple-only">Carrier screening</button>
     <button data-tab="secondary">Secondary &amp; carrier</button>
     <button data-tab="qc">Quality control</button>
@@ -97,6 +100,50 @@
 
   <div class="pane" data-pane="overview">
     <div class="stack">
+
+      {# --- Patient / couple summary card --- #}
+      {% if case.case_type == 'couple' %}
+      <div class="card summary-patient-card">
+        <div class="card-body summary-patient-top">
+          <div>
+            <div class="summary-name">{{ case.samples|map(attribute='name')|join(' &amp; ') }}</div>
+            <div class="summary-meta"><span>Carrier screening couple</span><span>Whole Exome Sequencing</span></div>
+          </div>
+        </div>
+        {% if case.clinical_history %}
+        <div class="card-body summary-history-block">
+          <div class="summary-block-label">Reason for screening</div>
+          <div class="summary-history">{{ case.clinical_history }}</div>
+        </div>
+        {% endif %}
+      </div>
+      {% elif p %}
+      <div class="card summary-patient-card">
+        <div class="card-body summary-patient-top">
+          <div>
+            <div class="summary-name">{{ p.name }}</div>
+            <div class="summary-meta">
+              {% if p.sex %}<span>{{ p.sex|capitalize }}</span>{% endif %}
+              {% for s in case.samples %}{% if s.role == 'proband' and s.age %}<span>Age: {{ s.age }}</span>{% endif %}{% endfor %}
+              <span>Whole Exome Sequencing</span>
+            </div>
+          </div>
+        </div>
+        {% if case.clinical_history %}
+        <div class="card-body summary-history-block">
+          <div class="summary-block-label">Clinical history</div>
+          <div class="summary-history">{{ case.clinical_history }}</div>
+        </div>
+        {% endif %}
+        {% if case.hpo_terms %}
+        <div class="card-body">
+          <div class="summary-block-label">Phenotypes matched (HPO)</div>
+          <div class="chips">{% for t in case.hpo_terms %}<span class="chip">{{ t.name }}<span class="id">{{ t.id }}</span></span>{% endfor %}</div>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
       {% if flag and case.review %}
       <div class="result {{ flag }}">
         <div class="ico">{{ icon('alert') if flag == 'POSITIVE' else icon('help') if flag == 'INCONCLUSIVE' else icon('check-circle') if flag == 'NEGATIVE' else icon('dna') }}</div>
@@ -112,73 +159,99 @@
       <div class="err"><b>Rejected</b> by {{ case.rejected_by }} on {{ case.rejected_at|local }}<br>{{ case.rejection_reason }}</div>
       {% endif %}
 
+      {# --- Plain-English variant and CNV summary (JS-rendered) --- #}
+      <div id="summaryVariants"></div>
+      <div id="summaryCnv"></div>
+
       {% if finalizing %}
-      <div class="card card-pad" id="finalizeCard">
-        <div class="actions" style="justify-content:space-between;margin-bottom:4px">
-          <h2 style="margin:0">Finalize report</h2>
-        </div>
-        <p class="small muted" style="margin-top:0">Fill in the report details, check the findings below, then approve to issue the signed PDF &mdash; or reject if this case should not be reported as-is.</p>
-        <div id="readyBanner"></div>
-
-        <div class="finalize-section">
-          <h3>Patient &amp; report details</h3>
-          <form method="post" action="/cases/{{ case.id }}/report-details" id="detailsForm">
-            <div class="subgroup">
-              <div class="subgroup-label">Lab &amp; referral</div>
-              <div class="grid g3">
-                <div><label>Hospital / centre</label><input type="text" name="hospital" value="{{ case.hospital or '' }}"></div>
-                <div><label>Referring clinician</label><input type="text" name="referring_clinician" value="{{ case.referring_clinician or '' }}"></div>
-                <div><label>Indication for testing</label><input type="text" name="indication" value="{{ case.indication or '' }}"></div>
-              </div>
-            </div>
-            <div class="subgroup">
-              <div class="subgroup-label">Sequencing stats</div>
-              <div class="grid g3">
-                <div><label>Total read generated</label><input type="text" name="seq_total_gb" value="{{ case.seq_total_gb or '' }}" placeholder="e.g. 12.6 GB"></div>
-                <div><label>Data &ge; Q30</label><input type="text" name="seq_q30" value="{{ case.seq_q30 or '' }}" placeholder="e.g. 96.34 %"></div>
-                <div><label>Gene coverage file</label><input type="file" name="coverage_file" accept=".tsv,.txt,.csv"></div>
-              </div>
-            </div>
-            {% for s in case.samples %}
-            <div class="subgroup">
-              <div class="subgroup-label">{{ s.role|capitalize }} &mdash; {{ s.name }}</div>
-              <div class="grid g4">
-                <div><label>Patient ID</label><input type="text" name="{{ s.role }}_patient_id" value="{{ s.patient_id or '' }}"></div>
-                <div><label>PIN</label><input type="text" name="{{ s.role }}_pin" value="{{ s.pin or '' }}"></div>
-                <div><label>Age</label><input type="text" name="{{ s.role }}_age" value="{{ s.age or '' }}" placeholder="e.g. 4y 2m"></div>
-                <div><label>Specimen</label><input type="text" name="{{ s.role }}_sample_type" value="{{ s.sample_type or 'DNA' }}"></div>
-                <div><label>Sample number</label><input type="text" name="{{ s.role }}_sample_number" value="{{ s.sample_number or '' }}"></div>
-                <div><label>Collected on</label><input type="date" name="{{ s.role }}_collected_on" value="{{ s.collected_on or '' }}"></div>
-                <div><label>Received on</label><input type="date" name="{{ s.role }}_received_on" value="{{ s.received_on or '' }}"></div>
-              </div>
-            </div>
-            {% endfor %}
-            <div class="save-row"><button type="submit">Save details</button></div>
-          </form>
-        </div>
-
-        <div class="finalize-section">
-          <h3>Review the draft report</h3>
-          <div id="review" class="muted">No results yet.</div>
-        </div>
-
-        <div class="finalize-section">
-          <div class="actions" style="justify-content:space-between">
-            <div class="small muted">Approving issues the final, versioned PDF. Rejecting records why this case should not be reported.</div>
-            <div class="actions">
-              <button class="danger" type="button" id="rejectBtn">{{ icon('x-circle') }} Reject</button>
-              <form method="post" action="/cases/{{ case.id }}/approve" class="actions inline" onsubmit="return confirm('Approve and issue the final report? Make sure the review has been saved.')">
-                <input type="text" name="approver" value="{{ user }}" style="width:180px" placeholder="Approving scientist">
-                <button class="success" id="approveBtn" {% if not case.final_flag %}disabled title="Save the review first"{% endif %}>{{ icon('shield') }} Approve &amp; issue report</button>
-              </form>
-            </div>
+      <div class="card" id="finalizeCard">
+        <div class="finalize-topbar">
+          <div>
+            <h2>Finalize report</h2>
+            <p class="small muted" style="margin:3px 0 0">Complete the review below, then approve to issue the signed PDF.</p>
           </div>
-          <form method="post" action="/cases/{{ case.id }}/reject" id="rejectForm" class="hidden" style="margin-top:12px">
-            <label>Reason for rejection <span style="color:var(--pos)">*</span></label>
-            <textarea name="reason" rows="2" required placeholder="e.g. Sample quality insufficient; repeat testing required"></textarea>
-            <div class="save-row"><button class="danger" type="submit">Confirm reject</button><button class="ghost" type="button" id="cancelReject">Cancel</button></div>
-          </form>
+          <div class="actions">
+            <button class="danger" type="button" id="rejectBtn">{{ icon('x-circle') }} Reject</button>
+            <form method="post" action="/cases/{{ case.id }}/approve" class="actions inline" onsubmit="return confirm('Approve and issue the final report? Make sure the review has been saved.')">
+              <input type="text" name="approver" value="{{ user }}" style="width:160px" placeholder="Approving scientist">
+              <button class="success" id="approveBtn" {% if not case.final_flag %}disabled title="Save the review first"{% endif %}>{{ icon('shield') }} Approve &amp; issue report</button>
+            </form>
+          </div>
         </div>
+
+        <div class="finalize-body">
+          <div id="attnBlock"></div>
+
+          <div class="rev-section">
+            <div class="rev-section-label">
+              <span class="rev-step">1</span>
+              <span>Variants selected for report</span>
+              <span class="small muted" style="font-weight:400">— auto-selected by AI; edit tier or interpretation if needed</span>
+            </div>
+            <div id="rvFindings"></div>
+          </div>
+
+          <div class="rev-section">
+            <div class="rev-section-label">
+              <span class="rev-step">2</span>
+              <span>Report content</span>
+              <span class="small muted" style="font-weight:400">— clinical history, interpretation and recommendations</span>
+            </div>
+            <div id="reviewFields"></div>
+          </div>
+
+          <div class="rev-section">
+            <details id="adminDetails">
+              <summary class="rev-section-label">
+                <span class="rev-step rev-step-alt">3</span>
+                <span>Administrative &amp; sample details</span>
+                <span class="small muted" style="font-weight:400">— hospital, patient IDs, specimen dates, sequencing stats</span>
+              </summary>
+              <form method="post" action="/cases/{{ case.id }}/report-details" id="detailsForm" style="margin-top:16px">
+                <div class="subgroup">
+                  <div class="subgroup-label">Lab &amp; referral</div>
+                  <div class="grid g3">
+                    <div><label>Hospital / centre</label><input type="text" name="hospital" value="{{ case.hospital or '' }}"></div>
+                    <div><label>Referring clinician</label><input type="text" name="referring_clinician" value="{{ case.referring_clinician or '' }}"></div>
+                    <div><label>Indication for testing</label><input type="text" name="indication" value="{{ case.indication or '' }}"></div>
+                  </div>
+                </div>
+                <div class="subgroup">
+                  <div class="subgroup-label">Sequencing stats</div>
+                  <div class="grid g3">
+                    <div><label>Total reads generated</label><input type="text" name="seq_total_gb" value="{{ case.seq_total_gb or '' }}" placeholder="e.g. 12.6 GB"></div>
+                    <div><label>Data &ge; Q30</label><input type="text" name="seq_q30" value="{{ case.seq_q30 or '' }}" placeholder="e.g. 96.34 %"></div>
+                    <div><label>Gene coverage file</label><input type="file" name="coverage_file" accept=".tsv,.txt,.csv"></div>
+                  </div>
+                </div>
+                {% for s in case.samples %}
+                <div class="subgroup">
+                  <div class="subgroup-label">{{ s.role|capitalize }} &mdash; {{ s.name }}</div>
+                  <div class="grid g4">
+                    <div><label>Patient ID</label><input type="text" name="{{ s.role }}_patient_id" value="{{ s.patient_id or '' }}"></div>
+                    <div><label>PIN</label><input type="text" name="{{ s.role }}_pin" value="{{ s.pin or '' }}"></div>
+                    <div><label>Age</label><input type="text" name="{{ s.role }}_age" value="{{ s.age or '' }}" placeholder="e.g. 4y 2m"></div>
+                    <div><label>Specimen</label><input type="text" name="{{ s.role }}_sample_type" value="{{ s.sample_type or 'DNA' }}"></div>
+                    <div><label>Sample number</label><input type="text" name="{{ s.role }}_sample_number" value="{{ s.sample_number or '' }}"></div>
+                    <div><label>Collected on</label><input type="date" name="{{ s.role }}_collected_on" value="{{ s.collected_on or '' }}"></div>
+                    <div><label>Received on</label><input type="date" name="{{ s.role }}_received_on" value="{{ s.received_on or '' }}"></div>
+                  </div>
+                </div>
+                {% endfor %}
+                <div class="save-row"><button type="submit">Save details</button></div>
+              </form>
+            </details>
+          </div>
+        </div>
+
+        <form method="post" action="/cases/{{ case.id }}/reject" id="rejectForm" class="hidden" style="padding:0 24px 24px">
+          <label>Reason for rejection <span style="color:var(--pos)">*</span></label>
+          <textarea name="reason" rows="2" required placeholder="e.g. Sample quality insufficient; repeat testing required"></textarea>
+          <div class="save-row">
+            <button class="danger" type="submit">Confirm reject</button>
+            <button class="ghost" type="button" id="cancelReject">Cancel</button>
+          </div>
+        </form>
       </div>
       {% endif %}
 

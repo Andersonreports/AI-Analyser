@@ -267,7 +267,7 @@ def exon_position(v: dict) -> tuple[int, int] | None:
 
 def worth_keeping(v: dict) -> bool:
     """Cheap pre-filter applied while streaming: drops common and non-coding
-    variants that no downstream analysis (candidates, SF, carrier) can use."""
+    variants that no downstream analysis (candidates, SF, carrier, NCV) can use."""
     if established_pathogenic(v):
         return True
     if (v.get("pop_af") or 0) > settings.af_known_pathogenic:
@@ -278,7 +278,22 @@ def worth_keeping(v: dict) -> bool:
         return True
     if (v.get("spliceai") or 0) >= 0.1:
         return True
-    return v["chrom"] == "MT" and v["vtype"] != "synonymous"
+    if v["chrom"] == "MT" and v["vtype"] != "synonymous":
+        return True
+    # Non-coding variants for NCV analysis. Three independent evidence paths so
+    # the filter degrades gracefully when CADD plugin is not installed:
+    #   1. CADD ≥ 20 (whole-genome precomputed, requires CADD VEP plugin)
+    #   2. SpliceAI ≥ 0.05 (cryptic splice near UTR exons; already caught above at 0.1,
+    #      but 5'UTR variants near exon boundaries can score lower)
+    #   3. 5'UTR variants are always kept — they are few in WES and may disrupt Kozak
+    #      sequences or create uORFs; NCV module filters them further.
+    cons = set(v.get("consequence") or [])
+    if "5_prime_UTR_variant" in cons:
+        return True   # rare in WES, high clinical relevance; NCV filters below threshold
+    ncv_cons = {"3_prime_UTR_variant", "upstream_gene_variant", "intron_variant"}
+    if cons & ncv_cons and (v.get("cadd") or 0) >= 20:
+        return True
+    return False
 
 
 def iter_variants(records: Iterable[VcfRecord], sexes: dict[str, str | None]):

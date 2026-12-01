@@ -72,10 +72,23 @@ class Settings:
     # How many ranked candidates are handed to the AI interpreter
     ai_max_candidates: int = _env("WES_AI_MAX_CANDIDATES", 40)
 
-    # Claude
+    # Which model writes the drafts: "claude" (Anthropic, default) or "groq"
+    #   (Groq Cloud - OpenAI-compatible, runs open models like Llama). Both receive the
+    #   same de-identified prompt and must return the same validated schema. Groq sends
+    #   that prompt to Groq's servers, so turn it on deliberately.
+    ai_backend: str = _env("WES_AI_BACKEND", "claude")
+
+    # Claude (only used when ai_backend == "claude")
     anthropic_model: str = _env("WES_MODEL", "claude-opus-5-5")
     ai_effort: str = _env("WES_AI_EFFORT", "high")
     ai_enabled: bool = _env("WES_AI_ENABLED", True)
+
+    # Groq Cloud (only used when ai_backend == "groq"). Get a key at
+    # https://console.groq.com/keys . The model id must be one Groq currently serves.
+    groq_api_key: str = _env("GROQ_API_KEY", "")
+    groq_model: str = _env("WES_GROQ_MODEL", "openai/gpt-oss-120b")
+    groq_base_url: str = _env("WES_GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+    groq_timeout: int = _env("WES_GROQ_TIMEOUT", 300)
 
     # Lab / report identity
     lab_name: str = _env("WES_LAB_NAME", "Anderson Diagnostics & Labs")

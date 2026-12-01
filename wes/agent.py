@@ -178,6 +178,41 @@ class AnalysisAgent:
             phase="evaluation",
         ))
 
+        # Phase 5: Non-coding and mitochondrial analysis — single/trio only
+        if not is_couple:
+            steps.append(AgentStep(
+                step_id=self._step_id("ncv_analysis"),
+                skill_name="ncv_analysis",
+                inputs={},
+                rationale=(
+                    "Analyse non-coding variants: deep intronic cryptic splice (SpliceAI ≥ 0.2), "
+                    "5′/3′ UTR (CADD ≥ 20), promoter regions, and ClinVar non-coding P/LP."
+                ),
+                phase="evaluation",
+            ))
+            steps.append(AgentStep(
+                step_id=self._step_id("mito_analysis"),
+                skill_name="mito_analysis",
+                inputs={},
+                rationale=(
+                    "Classify mitochondrial variants against curated MITOMAP-consistent "
+                    "confirmed-pathogenic mutations with heteroplasmy level assessment."
+                ),
+                phase="evaluation",
+            ))
+            reasoning_parts.append("NCV and mitochondrial analysis enabled.")
+
+        # Phase 6: CNV analysis — when BAM file(s) are available
+        if case_info.get("has_bam"):
+            steps.append(AgentStep(
+                step_id=self._step_id("cnv_analysis"),
+                skill_name="cnv_analysis",
+                inputs={},
+                rationale="BAM file detected: run CNVkit to call copy number variants.",
+                phase="evaluation",
+            ))
+            reasoning_parts.append("BAM file available: CNV analysis scheduled.")
+
         if is_trio:
             reasoning_parts.append("Trio case: de novo detection and segregation enabled.")
         if has_history or has_hpo:
@@ -254,6 +289,33 @@ class AnalysisAgent:
                 "type": "dynamic_step",
                 "reason": f"VUS count {vus_count} > 5 threshold",
                 "added": "gene_disease",
+            })
+
+        # If SpliceAI available and no coding explanation, upgrade NCV analysis priority
+        has_coding_hit = any(
+            v.get("acmg", {}).get("short") in ("P", "LP") for v in candidates
+        )
+        variants_all = context.get("variants", candidates)
+        has_ncv = any(
+            v.get("vtype") == "other" and (v.get("spliceai") or 0) >= 0.2
+            for v in variants_all
+        )
+        if has_ncv and not has_coding_hit and "ncv_analysis" not in completed_names:
+            additional.append(AgentStep(
+                step_id=self._step_id("ncv_analysis"),
+                skill_name="ncv_analysis",
+                inputs={},
+                rationale=(
+                    "No P/LP coding variant found but high-SpliceAI non-coding variants "
+                    "present: escalating NCV analysis."
+                ),
+                phase="evaluation",
+                added_dynamically=True,
+            ))
+            self.execution_log.append({
+                "type": "dynamic_step",
+                "reason": "High-SpliceAI NCV present without coding explanation",
+                "added": "ncv_analysis",
             })
 
         return additional

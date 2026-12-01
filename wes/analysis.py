@@ -191,12 +191,19 @@ def rule_based_flag(case_type: str, candidates: list[dict], couple: dict | None,
                 "keys": []}
 
     min_pheno = 0.3
+    # ClinVar-only upgrades (ACMG=VUS but ClinVar says P/LP) need a stronger phenotype
+    # match before declaring POSITIVE. ClinVar P/LP means the variant is pathogenic in
+    # *some* context — not necessarily this patient's phenotype. Generic HPO ancestor
+    # matches (e.g. "Phenotypic abnormality" IC≈0) are not sufficient to confirm relevance.
+    min_pheno_clinvar_upgrade = 0.55
     by_key = {v["key"]: v for v in candidates}
     positive, inconclusive = [], []
     for v in candidates:
-        cls = "LP" if v["acmg"]["short"] == "VUS" and _known_plp(v) else v["acmg"]["short"]
+        is_clinvar_upgrade = v["acmg"]["short"] == "VUS" and _known_plp(v)
+        cls = "LP" if is_clinvar_upgrade else v["acmg"]["short"]
+        effective_min_pheno = min_pheno_clinvar_upgrade if is_clinvar_upgrade else min_pheno
         fit = v.get("inheritance_match") is not False
-        pheno = v.get("phenotype_score", 0) >= min_pheno
+        pheno = v.get("phenotype_score", 0) >= effective_min_pheno
         # a gene with no known disease at all cannot be confirmed to explain this patient's
         # phenotype, regardless of how the (vacuous) inheritance-fit check comes out
         known_disease = bool(v.get("gene_info", {}).get("diseases"))
@@ -215,13 +222,17 @@ def rule_based_flag(case_type: str, candidates: list[dict], couple: dict | None,
                 positive.append(v)
         elif cls in ("P", "LP") and pheno and (v.get("inheritance_match") is None or not known_disease):
             inconclusive.append(v)
-        elif cls == "VUS" and fit and v.get("phenotype_score", 0) >= max(min_pheno, 0.45):
+        elif cls == "VUS" and fit and v.get("phenotype_score", 0) >= max(min_pheno, 0.50):
             inconclusive.append(v)
     if positive:
+        # Keep at most the top 2 by rank_score so the report stays focused
+        positive.sort(key=lambda v: -v.get("rank_score", 0))
         return {"flag": "POSITIVE", "reason": "P/LP variant(s) with consistent inheritance and phenotype match",
-                "keys": [v["key"] for v in positive[:5]]}
+                "keys": [v["key"] for v in positive[:2]]}
     if inconclusive:
+        # Return only the best 1–2 candidates: the report should not overwhelm the analyst
+        inconclusive.sort(key=lambda v: (-(v.get("phenotype_score") or 0), -(v.get("rank_score") or 0)))
         return {"flag": "INCONCLUSIVE",
                 "reason": "Variant(s) of uncertain significance or incomplete genotype in phenotype-relevant gene(s)",
-                "keys": [v["key"] for v in inconclusive[:5]]}
+                "keys": [v["key"] for v in inconclusive[:2]]}
     return {"flag": "NEGATIVE", "reason": "No P/LP or phenotype-relevant VUS identified", "keys": []}

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import settings
-from .vcf import normalise_chrom, read_header
+from .vcf import iter_records, normalise_chrom, read_header
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +38,26 @@ def _tool_env() -> dict[str, str]:
     return env
 
 
-def _run(cmd: list[str], log_file: Path, stdin=None) -> None:
+class CancelledError(Exception):
+    pass
+
+
+def _run(cmd: list[str], log_file: Path, stdin=None, cancel=None) -> None:
+    import threading
     log.info("run: %s", " ".join(cmd))
     with open(log_file, "a") as lf:
         lf.write("$ " + " ".join(cmd) + "\n")
         lf.flush()
-        proc = subprocess.run(cmd, stdout=lf, stderr=lf, stdin=stdin, env=_tool_env())
+        proc = subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=stdin, env=_tool_env())
+        while True:
+            try:
+                proc.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel is not None and cancel.is_set():
+                    proc.kill()
+                    proc.wait()
+                    raise CancelledError("Analysis stopped by user")
     if proc.returncode != 0:
         tail = log_file.read_text()[-2000:]
         raise PipelineError(f"Command failed ({proc.returncode}): {cmd[0]}\n{tail}")
@@ -89,7 +103,7 @@ def _targets_bed(work: Path) -> Path | None:
     return out
 
 
-def preprocess(inputs: list[SampleInput], work: Path, log_file: Path) -> Path:
+def preprocess(inputs: list[SampleInput], work: Path, log_file: Path, cancel=None) -> Path:
     """Subset, rename, normalise and merge input VCFs. Returns a bgzipped VCF
     containing only sites where at least one sample carries an ALT allele."""
     bcftools = settings.tool("bcftools")
@@ -112,36 +126,36 @@ def preprocess(inputs: list[SampleInput], work: Path, log_file: Path) -> Path:
         rename.write_text("".join(f"{si.sample_id}\t{si.role}\n" for si in sis))
         sub = work / f"in_{idx}.subset.vcf.gz"
         _run([bcftools, "view", "-s", ",".join(si.sample_id for si in sis), "--force-samples",
-              "-Oz", "-o", str(sub), str(vcf)], log_file)
+              "-Oz", "-o", str(sub), str(vcf)], log_file, cancel=cancel)
         ren = work / f"in_{idx}.renamed.vcf.gz"
-        _run([bcftools, "annotate", "--rename-chrs", str(chr_map), "-Oz", "-o", str(ren), str(sub)], log_file)
+        _run([bcftools, "annotate", "--rename-chrs", str(chr_map), "-Oz", "-o", str(ren), str(sub)], log_file, cancel=cancel)
         ren2 = work / f"in_{idx}.roles.vcf.gz"
-        _run([bcftools, "reheader", "-s", str(rename), "-o", str(ren2), str(ren)], log_file)
+        _run([bcftools, "reheader", "-s", str(rename), "-o", str(ren2), str(ren)], log_file, cancel=cancel)
         out = work / f"in_{idx}.norm.vcf.gz"
         norm = [bcftools, "norm", "-m", "-any", "-t", targets, "-Oz", "-o", str(out)]
         if use_fasta:
             norm += ["-f", str(settings.fasta), "--check-ref", "ws"]
-        _run(norm + [str(ren2)], log_file)
-        _run([bcftools, "sort", "-Oz", "-o", str(out) + ".sorted.vcf.gz", str(out)], log_file)
+        _run(norm + [str(ren2)], log_file, cancel=cancel)
+        _run([bcftools, "sort", "-Oz", "-o", str(out) + ".sorted.vcf.gz", str(out)], log_file, cancel=cancel)
         Path(str(out) + ".sorted.vcf.gz").replace(out)
         if target_bed:
-            _run([bcftools, "view", "-T", str(target_bed), "-Oz", "-o", str(out) + ".ontarget.vcf.gz", str(out)], log_file)
+            _run([bcftools, "view", "-T", str(target_bed), "-Oz", "-o", str(out) + ".ontarget.vcf.gz", str(out)], log_file, cancel=cancel)
             Path(str(out) + ".ontarget.vcf.gz").replace(out)
-        _run([bcftools, "index", "-f", "-t", str(out)], log_file)
+        _run([bcftools, "index", "-f", "-t", str(out)], log_file, cancel=cancel)
         normed.append(out)
 
     if len(normed) > 1:
         merged = work / "merged.vcf.gz"
-        _run([bcftools, "merge", "-m", "none", "-Oz", "-o", str(merged)] + [str(p) for p in normed], log_file)
+        _run([bcftools, "merge", "-m", "none", "-Oz", "-o", str(merged)] + [str(p) for p in normed], log_file, cancel=cancel)
     else:
         merged = normed[0]
 
     final = work / "case.alt.vcf.gz"
     # keep sites where any sample carries an ALT; drop gVCF symbolic alleles
     alt_only = work / "case.alt.tmp.vcf.gz"
-    _run([bcftools, "view", "-i", 'GT="alt"', "-Oz", "-o", str(alt_only), str(merged)], log_file)
-    _run([bcftools, "view", "-e", 'ALT="<NON_REF>" || ALT="<*>"', "-Oz", "-o", str(final), str(alt_only)], log_file)
-    _run([bcftools, "index", "-f", "-t", str(final)], log_file)
+    _run([bcftools, "view", "-i", 'GT="alt"', "-Oz", "-o", str(alt_only), str(merged)], log_file, cancel=cancel)
+    _run([bcftools, "view", "-e", 'ALT="<NON_REF>" || ALT="<*>"', "-Oz", "-o", str(final), str(alt_only)], log_file, cancel=cancel)
+    _run([bcftools, "index", "-f", "-t", str(final)], log_file, cancel=cancel)
     return final
 
 
@@ -177,22 +191,205 @@ def vep_command(inp: Path, out: Path) -> list[str]:
     return cmd
 
 
-def annotate(inp: Path, work: Path, log_file: Path) -> Path:
-    avail = tools_available()
-    if not avail["vep"]:
-        raise PipelineError("VEP not found - run scripts/setup_tools.sh")
-    if not avail["vep_cache"]:
-        raise PipelineError("VEP GRCh38 cache missing - run scripts/download_resources.sh")
-    out = work / "case.vep.vcf.gz"
-    _run(vep_command(inp, out), log_file)
+# ---------------------------------------------------------------------------
+# Ensembl VEP REST fallback — used when local VEP / cache is not installed
+# ---------------------------------------------------------------------------
+
+_REST_HOST = "https://rest.ensembl.org"
+_REST_PATH = "/vep/homo_sapiens/region"
+_REST_BATCH = 200   # Ensembl hard-caps POST batches at 200
+_REST_TIMEOUT = 90  # seconds
+
+# Minimal CSQ field set understood by wes/variants.py
+_CSQ_FIELDS = (
+    "Allele|Consequence|IMPACT|SYMBOL|HGVSc|HGVSp|EXON|BIOTYPE"
+    "|ClinVar_CLNSIG|ClinVar_CLNREVSTAT|CADD_PHRED"
+    "|gnomADe_AF|gnomADg_AF|SIFT|PolyPhen"
+)
+_CSQ_FIELD_LIST = _CSQ_FIELDS.split("|")
+
+
+def _vep_region(chrom: str, pos: int, ref: str, alt: str) -> str:
+    """Format a variant for the VEP REST regions list."""
+    bare = chrom.replace("chr", "").replace("Chr", "")
+    end = pos + max(len(ref), 1) - 1
+    return f"{bare} {pos} {end} {ref}/{alt}"
+
+
+def _vep_rest_batch(regions: list[str]) -> list[dict]:
+    import json
+    import urllib.request
+
+    payload = json.dumps({"regions": regions}).encode()
+    req = urllib.request.Request(
+        _REST_HOST + _REST_PATH,
+        data=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=_REST_TIMEOUT) as resp:
+        return json.loads(resp.read())
+
+
+def _extract_rest_annotation(result: dict, alt: str) -> dict:
+    """Map one VEP REST result to the CSQ field dict wes/variants.py expects."""
+    most_severe = result.get("most_severe_consequence", "")
+    gene = impact = hgvsc = hgvsp = exon = biotype = sift = polyphen = ""
+    cadd: float | None = None
+
+    for tc in result.get("transcript_consequences", []):
+        terms = tc.get("consequence_terms") or []
+        is_primary = most_severe in terms
+        if is_primary or not gene:
+            gene = tc.get("gene_symbol") or gene
+            impact = tc.get("impact") or impact
+            hgvsc = tc.get("hgvsc") or hgvsc
+            hgvsp = tc.get("hgvsp") or hgvsp
+            exon = tc.get("exon") or exon
+            biotype = tc.get("biotype") or biotype
+            if tc.get("sift_prediction") and not sift:
+                sift = tc["sift_prediction"]
+            if tc.get("polyphen_prediction") and not polyphen:
+                polyphen = tc["polyphen_prediction"]
+            if tc.get("cadd_phred") and cadd is None:
+                cadd = tc["cadd_phred"]
+            if is_primary:
+                break
+
+    gnomad_af: float | None = None
+    clinvar_sig = ""
+
+    for cv in result.get("colocated_variants", []):
+        # gnomAD AF: take the highest exome AF seen across alleles at this site
+        for allele_data in (cv.get("frequencies") or {}).values():
+            af = allele_data.get("gnomade") or allele_data.get("gnomad")
+            if af is not None and (gnomad_af is None or af > gnomad_af):
+                gnomad_af = af
+        # ClinVar: use allele-specific field only
+        if not clinvar_sig:
+            raw = cv.get("clin_sig_allele") or ""
+            if isinstance(raw, str):
+                for entry in raw.split(";"):
+                    parts = entry.split(":", 1)
+                    if len(parts) == 2 and parts[0].strip() == alt:
+                        clinvar_sig = parts[1].strip().replace(" ", "_")
+
+    return {
+        "Allele": alt,
+        "Consequence": most_severe,
+        "IMPACT": impact,
+        "SYMBOL": gene,
+        "HGVSc": hgvsc,
+        "HGVSp": hgvsp,
+        "EXON": exon,
+        "BIOTYPE": biotype,
+        "ClinVar_CLNSIG": clinvar_sig,
+        "ClinVar_CLNREVSTAT": "",   # REST does not expose review stars reliably
+        "CADD_PHRED": str(cadd) if cadd is not None else "",
+        "gnomADe_AF": str(gnomad_af) if gnomad_af is not None else "",
+        "gnomADg_AF": "",
+        "SIFT": sift,
+        "PolyPhen": polyphen,
+    }
+
+
+def annotate_via_rest(inp: Path, work: Path, log_file: Path) -> Path:
+    """Annotate a preprocessed VCF using Ensembl VEP REST API (no local install needed)."""
+    import time
+
+    hdr = read_header(inp)
+    records = list(iter_records(inp, hdr))
+
+    with open(log_file, "a") as lf:
+        lf.write(f"[vep-rest] annotating {len(records)} variants via {_REST_HOST}\n")
+    log.info("vep-rest: annotating %d variant(s) via Ensembl REST API", len(records))
+
+    # Build parallel lists: region string ↔ record
+    region_strings = [_vep_region(r.chrom, r.pos, r.ref, r.alt) for r in records]
+
+    ann_by_key: dict[tuple, dict] = {}
+    for i in range(0, len(region_strings), _REST_BATCH):
+        batch = region_strings[i: i + _REST_BATCH]
+        try:
+            results = _vep_rest_batch(batch)
+            for res in results:
+                bare = str(res.get("seq_region_name", ""))
+                start = res.get("start")
+                allele_str = res.get("allele_string", "")
+                parts = allele_str.split("/", 1)
+                vep_ref = parts[0] if parts else ""
+                vep_alt = parts[1] if len(parts) > 1 else ""
+                # Match back to our VcfRecord by chrom + pos + ref + alt
+                for rec in records:
+                    chrom_bare = rec.chrom.replace("chr", "").replace("Chr", "")
+                    if chrom_bare == bare and rec.pos == start and rec.ref == vep_ref and rec.alt == vep_alt:
+                        ann_by_key[(rec.chrom, rec.pos, rec.ref, rec.alt)] = _extract_rest_annotation(res, rec.alt)
+                        break
+        except Exception as exc:
+            log.warning("vep-rest batch %d/%d failed: %s", i // _REST_BATCH + 1,
+                        (len(region_strings) + _REST_BATCH - 1) // _REST_BATCH, exc)
+            with open(log_file, "a") as lf:
+                lf.write(f"[vep-rest] batch {i // _REST_BATCH + 1} error: {exc}\n")
+        if i + _REST_BATCH < len(region_strings):
+            time.sleep(0.1)
+
+    # Write a plain VCF with synthetic CSQ fields
+    out = work / "case.vep.vcf"
+    with open(out, "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n")
+        fh.write("##reference=GRCh38\n")
+        fh.write(
+            f'##INFO=<ID=CSQ,Number=.,Type=String,Description="Consequence annotations from '
+            f'Ensembl REST VEP. Format: {_CSQ_FIELDS}">\n'
+        )
+        for sname in hdr.samples:
+            fh.write(f"##SAMPLE=<ID={sname}>\n")
+        fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(hdr.samples) + "\n")
+
+        for rec in records:
+            ann = ann_by_key.get((rec.chrom, rec.pos, rec.ref, rec.alt), {})
+            csq = "|".join(ann.get(f, "") for f in _CSQ_FIELD_LIST)
+            info = f"CSQ={csq}"
+
+            gt_cols = []
+            for sname in hdr.samples:
+                gt = rec.genotypes.get(sname)
+                if gt:
+                    dp = str(gt.dp) if gt.dp is not None else "."
+                    gq = str(gt.gq) if gt.gq is not None else "."
+                    gt_cols.append(f"{gt.gt}:{dp}:{gq}")
+                else:
+                    gt_cols.append("./.:.:.")
+
+            fh.write(
+                f"{rec.chrom}\t{rec.pos}\t{rec.id or '.'}\t{rec.ref}\t{rec.alt}"
+                f"\t.\tPASS\t{info}\tGT:DP:GQ\t" + "\t".join(gt_cols) + "\n"
+            )
+
+    n_ann = len(ann_by_key)
+    log.info("vep-rest: annotated %d/%d variant(s)", n_ann, len(records))
+    with open(log_file, "a") as lf:
+        lf.write(f"[vep-rest] annotated {n_ann}/{len(records)} variant(s) → {out}\n")
     return out
 
 
-def prepare_case_vcf(inputs: list[SampleInput], work: Path, log_file: Path) -> Path:
+def annotate(inp: Path, work: Path, log_file: Path, cancel=None) -> Path:
+    avail = tools_available()
+    if avail["vep"] and avail["vep_cache"]:
+        out = work / "case.vep.vcf.gz"
+        _run(vep_command(inp, out), log_file, cancel=cancel)
+        return out
+    # Local VEP or its cache is missing — fall back to Ensembl VEP REST API
+    log.warning("Local VEP unavailable — falling back to Ensembl VEP REST API for annotation")
+    with open(log_file, "a") as lf:
+        lf.write("[annotate] Local VEP not found or cache missing — using Ensembl REST API\n")
+    return annotate_via_rest(inp, work, log_file)
+
+
+def prepare_case_vcf(inputs: list[SampleInput], work: Path, log_file: Path, cancel=None) -> Path:
     """Full preprocessing + annotation. If a single input VCF is already
     VEP-annotated (has CSQ), it is used as-is after sample renaming in Python."""
     if len({si.vcf for si in inputs}) == 1 and read_header(inputs[0].vcf).is_vep_annotated:
         log.info("input already VEP-annotated; skipping preprocessing/annotation")
         return inputs[0].vcf
-    pre = preprocess(inputs, work, log_file)
-    return annotate(pre, work, log_file)
+    pre = preprocess(inputs, work, log_file, cancel=cancel)
+    return annotate(pre, work, log_file, cancel=cancel)

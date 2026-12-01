@@ -112,6 +112,26 @@ def _gene_table(case: Case, review: dict, sections: dict) -> dict:
     return {"genes": genes, "coverage": {g: cov.get(g) for g in genes} if cov else None}
 
 
+def _compute_stats(case: Case, sections: dict) -> dict:
+    """Build the summary statistics row shown at the top of the report."""
+    res = case.results or {}
+    stats = res.get("stats", {})
+    candidates = res.get("candidates") or []
+    # Count ACMG LP and VUS among candidates
+    lp_count = sum(1 for v in candidates if v.get("acmg", {}).get("classification") in
+                   ("Pathogenic", "Likely pathogenic"))
+    vus_count = sum(1 for v in candidates if v.get("acmg", {}).get("classification") == "Uncertain significance")
+    # CNV segments
+    cnv_count = sum(len(calls) for calls in (res.get("cnv_calls") or {}).values())
+    return {
+        "total_called": stats.get("alt_records"),
+        "on_target": stats.get("variant_gene_records_kept"),
+        "acmg_lp": lp_count,
+        "vus": vus_count,
+        "cnv_segments": cnv_count or None,
+    }
+
+
 def build_context(case: Case, final: bool) -> dict:
     review = case.review or {}
     pool = _all_variants(case.results or {})
@@ -142,6 +162,18 @@ def build_context(case: Case, final: bool) -> dict:
     methodology = settings.report_methodology.strip() or f"{T.LAB_METHODOLOGY_UPSTREAM} {T.PIPELINE_METHODOLOGY}"
     show_sig = final and settings.signatures_on_final
     first = case.samples[0] if case.samples else None
+    # Gene list negative findings: genes examined but not reported as primary/vus
+    reported_genes = {r["gene"].upper() for s in sections.values() for r in s}
+    gene_list = (case.results or {}).get("gene_list") or []
+    # Normalise: older runs stored gene_list as plain strings; newer runs store dicts
+    gene_list = [{"gene": g, "diseases": [], "score": 0} if isinstance(g, str) else g for g in gene_list]
+    neg_genes = [g for g in gene_list if g.get("gene", "").upper() not in reported_genes][:30]
+    # Normalise recommendations: list[str] (old) or list[dict] (new)
+    raw_recs = review.get("recommendations") or []
+    recommendations = [
+        r if isinstance(r, dict) else {"urgency": "RECOMMENDED", "text": r}
+        for r in raw_recs
+    ]
     return {
         "lab": settings,
         "title": "Whole Exome Sequencing Analysis",
@@ -159,8 +191,11 @@ def build_context(case: Case, final: bool) -> dict:
         "clinical_history": review.get("clinical_history_text") or "",
         "cnv_text": review.get("cnv_text") or "",
         "clinical_interpretation": review.get("clinical_interpretation", ""),
-        "recommendations": review.get("recommendations") or [],
+        "recommendations": recommendations,
         "limitations": review.get("limitations") or [],
+        "neg_genes": neg_genes,
+        "stats": _compute_stats(case, sections),
+        "phenotype_ai": case.phenotype_ai or {},
         "negative_footnote": T.NEGATIVE_FOOTNOTE,
         "secondary_requested": case.consent_secondary,
         "sf_gene_count": len(ACMG_SF_V3_2),

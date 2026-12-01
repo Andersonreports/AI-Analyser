@@ -47,19 +47,32 @@ class CnvCall:
         }
 
 
+def _cnvkit_path() -> str:
+    """Find cnvkit.py: project tools_bin first, then .venv/bin, then PATH."""
+    for candidate in (
+        settings.tool("cnvkit.py"),
+        str(Path(__file__).resolve().parent.parent / ".venv" / "bin" / "cnvkit.py"),
+        "cnvkit.py",
+    ):
+        if shutil.which(candidate):
+            return candidate
+    return "cnvkit.py"
+
+
 def cnvkit_available() -> bool:
-    tool = settings.tool("cnvkit.py")
-    return shutil.which(tool) is not None or shutil.which("cnvkit.py") is not None
+    return shutil.which(_cnvkit_path()) is not None
 
 
 def _cnvkit(args: list[str], log_file: Path) -> None:
-    tool = settings.tool("cnvkit.py")
+    tool = _cnvkit_path()
     if not shutil.which(tool):
         tool = "cnvkit.py"
     cmd = [tool] + args
     log.info("cnvkit: %s", " ".join(cmd))
     env = dict(os.environ)
-    env["PATH"] = f"{settings.tools_bin}{os.pathsep}{env.get('PATH', '')}"
+    # Prepend the wes tools bin and the exome conda env (which has R + DNAcopy for CBS)
+    _exome_r_bin = "/home/anderson/miniforge3/envs/exome/bin"
+    env["PATH"] = f"{settings.tools_bin}{os.pathsep}{_exome_r_bin}{os.pathsep}{env.get('PATH', '')}"
     with open(log_file, "a") as lf:
         lf.write("$ " + " ".join(cmd) + "\n")
         lf.flush()
@@ -101,17 +114,43 @@ def run_cnvkit(bam_path: Path, work: Path, log_file: Path, role: str = "proband"
     cns = cnv_dir / f"{role}.cns"
     call_cns = cnv_dir / f"{role}.call.cns"
 
+    # CNVkit 0.9.x has a column-detection bug with BED3 files (pysam bedcov returns
+    # 4 columns but the parser expects 5 when both trailing fields look numeric).
+    # Workaround: add a name column to make it BED4 so the heuristic fires correctly.
+    bed4 = cnv_dir / "targets.bed4"
+    with open(targets_bed) as fin, open(bed4, "w") as fout:
+        for line in fin:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3 and not line.startswith("#"):
+                name = parts[3] if len(parts) > 3 else f"{parts[0]}_{parts[1]}_{parts[2]}"
+                fout.write("\t".join([parts[0], parts[1], parts[2], name]) + "\n")
+            else:
+                fout.write(line)
+
+    # Detect whether R + DNAcopy are available; if not, fall back to pure-Python HMM.
+    import shutil as _shutil
+    _rscript = (_shutil.which("Rscript") or
+                _shutil.which("/home/anderson/miniforge3/envs/exome/bin/Rscript"))
+    _seg_method = "cbs" if _rscript else "hmm"
+    if not _rscript:
+        log.info("Rscript not found — using HMM segmentation (install R + DNAcopy for CBS)")
+
     try:
-        _cnvkit(["antitarget", str(targets_bed), "-o", str(antitarget_bed)], log_file)
-        _cnvkit(["coverage", str(bam_path), str(targets_bed), "-o", str(target_cnn)], log_file)
+        _cnvkit(["antitarget", str(bed4), "-o", str(antitarget_bed)], log_file)
+        _cnvkit(["coverage", str(bam_path), str(bed4), "-o", str(target_cnn)], log_file)
         _cnvkit(["coverage", str(bam_path), str(antitarget_bed), "-o", str(antitarget_cnn)], log_file)
         ref_cmd = ["reference", "-o", str(flat_ref), str(target_cnn), str(antitarget_cnn)]
         if settings.fasta.exists():
             ref_cmd += ["-f", str(settings.fasta)]
         _cnvkit(ref_cmd, log_file)
         _cnvkit(["fix", str(target_cnn), str(antitarget_cnn), str(flat_ref), "-o", str(cnr)], log_file)
-        _cnvkit(["segment", str(cnr), "-o", str(cns)], log_file)
-        _cnvkit(["call", str(cns), "--filter", "ci", "-o", str(call_cns)], log_file)
+        seg_cmd = ["segment", str(cnr), "--method", _seg_method, "-o", str(cns)]
+        _cnvkit(seg_cmd, log_file)
+        # --filter ci requires CBS confidence intervals; omit it for HMM output
+        call_cmd = ["call", str(cns), "-o", str(call_cns)]
+        if _seg_method == "cbs":
+            call_cmd += ["--filter", "ci"]
+        _cnvkit(call_cmd, log_file)
         return call_cns if call_cns.exists() else None
     except RuntimeError as e:
         log.error("CNVkit failed for %s: %s", role, e)

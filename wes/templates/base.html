@@ -19,6 +19,7 @@
       <a href="/" class="{{ 'on' if nav == 'cases' }}">{{ icon('cases') }} Cases</a>
       <a href="/cases/new" class="{{ 'on' if nav == 'new' }}">{{ icon('plus') }} New case</a>
       <a href="/system" class="{{ 'on' if nav == 'system' }}">{{ icon('server') }} System status</a>
+      <a href="/chat/" target="_blank">{{ icon('chat') }} LLM Chat</a>
     </nav>
     <div class="topnav-user">
       <span class="avatar">{{ (user or 'u')[:2] }}</span>

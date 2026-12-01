@@ -174,6 +174,8 @@ class Disease:
     id: str
     name: str
     inheritance: set[str] = field(default_factory=set)
+    mim_number: int | None = None   # OMIM phenotype MIM (from genemap2)
+    mapping_key: int | None = None  # 1=cyto, 2=statistical, 3=molecular, 4=chromosomal
 
 
 @dataclass
@@ -200,9 +202,18 @@ class GeneInfo:
             self.pli is not None and self.pli >= 0.9)
 
     def to_dict(self) -> dict:
+        def _d(d: Disease) -> dict:
+            omim_id = d.mim_number or (int(d.id.split(":")[1]) if d.id.startswith("OMIM:") and d.id.split(":")[1].isdigit() else None)
+            return {
+                "id": d.id,
+                "name": d.name,
+                "inheritance": sorted(d.inheritance),
+                "omim_id": omim_id,
+                "mapping_key": d.mapping_key,
+            }
         return {
             "symbol": self.symbol,
-            "diseases": [{"id": d.id, "name": d.name, "inheritance": sorted(d.inheritance)} for d in self.diseases[:8]],
+            "diseases": [_d(d) for d in self.diseases[:8]],
             "inheritance": sorted(self.inheritance),
             "loeuf": self.loeuf, "pli": self.pli, "mis_z": self.mis_z,
             "clingen_hi": self.hi_score, "acmg_sf": ACMG_SF_V3_2.get(self.symbol),
@@ -266,12 +277,23 @@ class KnowledgeBase:
 
         g2p = hpo / "genes_to_phenotype.txt"
         term_genes: dict[str, set[str]] = defaultdict(set)
-        if g2p.exists():
-            with open(g2p, encoding="utf-8") as fh:
-                for r in csv.DictReader(fh, delimiter="\t"):
+
+        def _load_gene_phenotype(path: Path) -> None:
+            with open(path, encoding="utf-8") as fh:
+                for r in csv.DictReader(
+                    (ln for ln in fh if not ln.lstrip().startswith("#")),
+                    delimiter="\t"
+                ):
                     sym, tid = r.get("gene_symbol"), r.get("hpo_id")
                     if sym and tid:
                         self.genes.setdefault(sym, GeneInfo(sym)).hpo.add(tid)
+
+        if g2p.exists():
+            _load_gene_phenotype(g2p)
+            # Optional custom supplement: evidence-based additions not yet in the standard DB
+            custom = hpo / "custom_gene_phenotype.txt"
+            if custom.exists():
+                _load_gene_phenotype(custom)
         else:
             self.warnings.append("genes_to_phenotype.txt missing - phenotype matching disabled")
 
@@ -291,6 +313,7 @@ class KnowledgeBase:
 
         self._load_constraint()
         self._load_clingen()
+        self._load_genemap2()
 
     def _load_constraint(self) -> None:
         p = settings.gene_dir / "gnomad.v4.1.constraint_metrics.tsv"
@@ -336,6 +359,39 @@ class KnowledgeBase:
                 g = self.genes.setdefault(sym, GeneInfo(sym))
                 g.hi_score = r.get("Haploinsufficiency Score") or None
                 g.ts_score = r.get("Triplosensitivity Score") or None
+
+    def _load_genemap2(self) -> None:
+        import re
+        p = settings.gene_dir / "omim_genemap2.txt"
+        if not p.exists():
+            return  # optional — no warning, file is supplementary
+        _pheno_re = re.compile(r"([^,]+),\s*(\d+)\s*\((\d)\),\s*(.+)")
+        with open(p, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("#"):
+                    continue
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) < 13:
+                    continue
+                sym = cols[8].strip()   # Approved Gene Symbol
+                pheno_col = cols[12].strip()  # Phenotypes
+                if not sym or not pheno_col:
+                    continue
+                g = self.genes.get(sym)
+                if g is None:
+                    continue  # only enrich genes already known from HPO
+                for entry in pheno_col.split(";"):
+                    m = _pheno_re.match(entry.strip())
+                    if not m:
+                        continue
+                    mim = int(m.group(2))
+                    key = int(m.group(3))
+                    omim_did = f"OMIM:{mim}"
+                    for d in g.diseases:
+                        if d.id == omim_did:
+                            d.mim_number = mim
+                            d.mapping_key = key
+                            break
 
 
 @lru_cache(maxsize=1)

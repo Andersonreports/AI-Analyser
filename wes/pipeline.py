@@ -10,7 +10,7 @@ from pathlib import Path
 from . import acmg, ai
 from .analysis import (carrier_findings, couple_analysis, prioritise, rule_based_flag,
                        secondary_findings)
-from .annotate import PipelineError, SampleInput, prepare_case_vcf
+from .annotate import CancelledError as _AnnotateCancelledError, PipelineError, SampleInput, prepare_case_vcf
 from .config import settings
 from .db import Case, Event, SessionLocal
 from .phenotype import extract_from_text, indication_genes, validate_terms
@@ -18,6 +18,9 @@ from .qc import compute_qc
 from .resources import kb as load_kb
 from .vcf import iter_records, read_header
 from .cnv import cnv_calls_from_dicts, cnv_report_text, parse_cnv_calls, run_cnvkit
+from .mito import analyse as mito_analyse
+from .ncv import analyse as ncv_analyse, ncv_report_text
+from .spliceai_realtime import annotate_realtime as _spliceai_realtime, spliceai_available as _spliceai_pkg_available
 from .report_text import CNV_NEGATIVE, RECOMMENDATIONS_NEGATIVE
 from .variants import clinvar_pathogenic, record_to_variants, worth_keeping
 
@@ -27,9 +30,34 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wes")
 ROLES = {"single": ["proband"], "trio": ["proband", "father", "mother"], "couple": ["partner1", "partner2"]}
 MAX_STORED_CANDIDATES = 200
 
+# Cancel flags: case_id -> threading.Event, set to request cancellation
+import threading as _threading
+_cancel_flags: dict[int, _threading.Event] = {}
+
 
 def submit(case_id: int, ai_only: bool = False) -> None:
+    _cancel_flags[case_id] = _threading.Event()
     _executor.submit(run_case, case_id, ai_only)
+
+
+def cancel(case_id: int) -> bool:
+    """Signal a running pipeline to stop. Returns True if a flag was set."""
+    flag = _cancel_flags.get(case_id)
+    if flag:
+        flag.set()
+        return True
+    return False
+
+
+class _CancelledError(Exception):
+    pass
+
+
+def _check_cancel(case_id: int) -> None:
+    """Raise _CancelledError if cancellation was requested for this case."""
+    flag = _cancel_flags.get(case_id)
+    if flag and flag.is_set():
+        raise _CancelledError()
 
 
 def _event(db, case: Case, kind: str, msg: str, user: str | None = None) -> None:
@@ -39,16 +67,18 @@ def _event(db, case: Case, kind: str, msg: str, user: str | None = None) -> None
 
 # (key, label, what happens) - drives the live pipeline tracker in the UI
 STEPS = [
-    ("validate", "Validate input", "Checking file format and sample information"),
-    ("phenotype", "Phenotype", "Matching the clinical history to known symptom terms"),
-    ("annotate", "Normalise & annotate", "Standardising variant calls and adding population frequency, clinical and predicted-impact data"),
-    ("parse", "Parse variants", "Reading annotated calls and genotypes"),
-    ("qc", "Quality control", "Checking sample quality, genetic sex and relatedness"),
-    ("cnv", "CNV analysis", "Calling copy number variants from BAM file(s) using CNVkit"),
+    ("validate",   "Validate input",        "Checking file format and sample information"),
+    ("annotate",   "Normalise & annotate",  "Standardising variant calls and adding population frequency, clinical and predicted-impact data"),
+    ("parse",      "Parse variants",        "Reading annotated calls and genotypes"),
+    ("qc",         "Quality control",       "Checking sample quality, genetic sex and relatedness"),
+    ("ncv",        "NCV analysis",          "Analysing non-coding variants: deep intronic cryptic splice (SpliceAI), 5′/3′ UTR and promoter"),
+    ("mito",       "Mitochondrial",         "Classifying mitochondrial variants against confirmed pathogenic mtDNA mutations"),
+    ("cnv",        "CNV analysis",          "Calling copy number variants from BAM file(s) using CNVkit"),
+    ("phenotype",  "Phenotype",             "Matching the clinical history to known symptom terms"),
     ("prioritise", "Prioritise & classify", "Ranking variants by inheritance pattern, phenotype fit and classification guidelines"),
-    ("ai", "AI interpretation", "Drafting findings, result flag and report text"),
-    ("review", "Genome analyst review", "Confirm findings, flag and interpretation"),
-    ("approved", "Report issued", "Approved, versioned PDF report"),
+    ("ai",         "AI interpretation",     "Drafting findings, result flag and report text"),
+    ("review",     "Genome analyst review", "Confirm findings, flag and interpretation"),
+    ("approved",   "Report issued",         "Approved, versioned PDF report"),
 ]
 STEP_LABEL = dict((k, label) for k, label, _ in STEPS)
 
@@ -74,12 +104,18 @@ def run_case(case_id: int, ai_only: bool = False) -> None:
         case.status, case.stage = "review", "review"
         db.commit()
         _event(db, case, "info", "Analysis complete - ready for scientist review")
+    except (_CancelledError, _AnnotateCancelledError):
+        log.info("case %s cancelled by user", case_id)
+        case.status, case.error = "failed", "Cancelled by user"
+        db.commit()
+        _event(db, case, "warn", "Analysis cancelled by user")
     except Exception as e:  # noqa: BLE001 - surface any failure to the UI
         log.exception("case %s failed", case_id)
         case.status, case.error = "failed", f"{e}"
         db.commit()
         _event(db, case, "error", f"{type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}")
     finally:
+        _cancel_flags.pop(case_id, None)
         db.close()
 
 
@@ -115,16 +151,13 @@ def _run_full(db, case: Case) -> None:
             warnings.append(f"{role}: genome build not stated in VCF header - assumed GRCh38")
         inputs.append(SampleInput(role, Path(s.vcf_path), s.vcf_sample))
 
-    # 2. phenotype --------------------------------------------------------------
-    _stage(db, case, "phenotype")
-    _phenotype(db, case, warnings)
-    hpo_ids = [t["id"] for t in case.hpo_terms if not t.get("excluded")]
-
-    # 3. normalise + annotate -------------------------------------------------
+    # 2. normalise + annotate --------------------------------------------------
+    _check_cancel(case.id)
     _stage(db, case, "annotate")
-    annotated = prepare_case_vcf(inputs, work, log_file)
+    annotated = prepare_case_vcf(inputs, work, log_file, cancel=_cancel_flags.get(case.id))
 
-    # 4. parse --------------------------------------------------------------------
+    # 3. parse -----------------------------------------------------------------
+    _check_cancel(case.id)
     _stage(db, case, "parse")
     hdr = read_header(annotated)
     rename = {}
@@ -148,7 +181,8 @@ def _run_full(db, case: Case) -> None:
                 variants.extend(v for v in record_to_variants(rec, sexes) if worth_keeping(v))
             yield rec
 
-    # 5. QC + variant extraction ---------------------------------------------
+    # 4. QC + variant extraction -----------------------------------------------
+    _check_cancel(case.id)
     _stage(db, case, "qc")
     qc = compute_qc(stream(), roles, sexes, case.case_type)
     case.qc = qc
@@ -156,11 +190,85 @@ def _run_full(db, case: Case) -> None:
     for w in qc["warnings"]:
         _event(db, case, "warning", w)
 
-    # 5b. CNV analysis — optional, only when BAM path(s) provided -------------
-    cnv_calls_by_role: dict[str, list] = {}
+    primary_role = "partner1" if case.case_type == "couple" else "proband"
+    cands: list[dict] = []   # populated after phenotype/prioritise, used by NCV for gene boosting
+
+    # 5a-pre. SpliceAI realtime scoring — only when precomputed files absent ----
+    # If the SpliceAI VEP plugin files are not installed but the spliceai Python
+    # package is, score intronic/UTR variants on-the-fly using the neural network.
+    from .annotate import tools_available as _tools                             # noqa: PLC0415
+    if not _tools().get("spliceai") and _spliceai_pkg_available():
+        n_scored = _spliceai_realtime(variants, settings.fasta)
+        if n_scored:
+            _event(db, case, "info", f"SpliceAI realtime: scored {n_scored} variants on-the-fly")
+
+    # 7a. NCV analysis — non-coding variants from the full variant pool --------
+    if case.case_type != "couple":
+        _stage(db, case, "ncv")
+        try:
+            top_candidate_genes = {v["gene"] for v in cands[:20]} if case.case_type != "couple" else set()
+            ncv_result = ncv_analyse(
+                variants,
+                hpo_genes=set(),   # gene-level HPO matching done inside skill; here use fast path
+                top_candidate_genes=top_candidate_genes,
+            )
+            res = dict(case.results or {})
+            res["ncv_findings"] = [f.to_dict() for f in ncv_result.findings]
+            res["ncv_summary"] = {
+                "total": ncv_result.total,
+                "cryptic_splice_count": ncv_result.cryptic_splice_count,
+                "utr_count": ncv_result.utr_count,
+                "promoter_count": ncv_result.promoter_count,
+                "clinvar_noncoding_count": ncv_result.clinvar_noncoding_count,
+            }
+            case.results = res
+            db.commit()
+            if ncv_result.total:
+                _event(db, case, "info",
+                       f"NCV analysis: {ncv_result.total} non-coding finding(s) — "
+                       f"{ncv_result.cryptic_splice_count} cryptic splice, "
+                       f"{ncv_result.utr_count} UTR, "
+                       f"{ncv_result.promoter_count} promoter, "
+                       f"{ncv_result.clinvar_noncoding_count} ClinVar non-coding")
+            else:
+                _event(db, case, "info", "NCV analysis: no potentially significant non-coding variants identified")
+        except Exception as exc:
+            _event(db, case, "warning", f"NCV analysis failed (non-fatal): {exc}")
+
+    # 7b. Mitochondrial analysis -----------------------------------------------
+    if case.case_type != "couple":
+        _stage(db, case, "mito")
+        try:
+            mt_variants = [v for v in variants if v.get("chrom") == "MT"]
+            mito_result = mito_analyse(mt_variants)
+            res = dict(case.results or {})
+            res["mito_findings"] = [
+                {
+                    "pos": f.pos, "ref": f.ref, "alt": f.alt,
+                    "gene": f.gene, "hgvsc": f.hgvsc,
+                    "heteroplasmy": round(f.heteroplasmy, 3) if f.heteroplasmy is not None else None,
+                    "classification": f.classification,
+                    "disease": f.disease, "note": f.note, "is_mito": True,
+                }
+                for f in mito_result.findings
+            ]
+            res["mito_flag"] = mito_result.flag
+            case.results = res
+            db.commit()
+            if mito_result.data_available:
+                _event(db, case, "info",
+                       f"Mitochondrial analysis: {len(mito_result.findings)} finding(s), "
+                       f"flag: {mito_result.flag}")
+            else:
+                _event(db, case, "info", "Mitochondrial analysis: no MT variants found")
+        except Exception as exc:
+            _event(db, case, "warning", f"Mitochondrial analysis failed (non-fatal): {exc}")
+
+    # 8. CNV analysis — optional, only when BAM path(s) provided --------------
     has_bam = any(getattr(case.sample(r), "bam_path", None) for r in roles if case.sample(r))
     if has_bam:
         _stage(db, case, "cnv")
+        cnv_calls_by_role: dict[str, list] = {}
         for role in roles:
             s = case.sample(role)
             bam = getattr(s, "bam_path", None) if s else None
@@ -179,12 +287,24 @@ def _run_full(db, case: Case) -> None:
                     _event(db, case, "info", f"CNV analysis ({role}): no CNVs above threshold")
             except Exception as exc:  # noqa: BLE001 - CNV failure must never abort SNV analysis
                 _event(db, case, "warning", f"CNV analysis failed for {role} (non-fatal): {exc}")
+        if cnv_calls_by_role:
+            res = dict(case.results or {})
+            res["cnv_calls"] = cnv_calls_by_role
+            case.results = res
+            db.commit()
 
-    # 6. analysis -----------------------------------------------------------------
+    # 5. phenotype -------------------------------------------------------------
+    _check_cancel(case.id)
+    _stage(db, case, "phenotype")
+    _phenotype(db, case, warnings)
+    hpo_ids = [t["id"] for t in case.hpo_terms if not t.get("excluded")]
+
+    # 6. prioritise & classify -------------------------------------------------
+    _check_cancel(case.id)
     _stage(db, case, "prioritise")
-    results: dict = {"warnings": warnings,
-                     "stats": {"alt_records": n_records, "variant_gene_records_kept": len(variants)}}
-    primary_role = "partner1" if case.case_type == "couple" else "proband"
+    results: dict = dict(case.results or {})
+    results["warnings"] = warnings
+    results["stats"] = {"alt_records": n_records, "variant_gene_records_kept": len(variants)}
 
     if case.case_type == "couple":
         couple = couple_analysis(variants, kb, sexes)
@@ -214,8 +334,6 @@ def _run_full(db, case: Case) -> None:
         kb, hpo_ids, list((case.phenotype_ai or {}).get("suspected_genes") or []),
         settings.gene_list_size, settings.gene_list_min_score) if case.case_type != "couple" else []
     results["rule_flag"] = flag
-    if cnv_calls_by_role:
-        results["cnv_calls"] = cnv_calls_by_role
     case.rule_flag = flag["flag"]
     case.results = results
     db.commit()
@@ -313,6 +431,15 @@ def _run_ai(db, case: Case) -> None:
     sec = []
     for vs in (results.get("secondary") or {}).values():
         sec += vs
+    # Compact NCV findings for AI context — only high/possibly-pathogenic ones
+    ncv_for_ai = [
+        f for f in (results.get("ncv_findings") or [])
+        if f.get("ncv_class") in ("likely_pathogenic", "possibly_pathogenic")
+    ][:20]
+    mito_for_ai = [
+        f for f in (results.get("mito_findings") or [])
+        if f.get("classification") in ("Pathogenic", "Uncertain Significance")
+    ][:10]
     context = {
         "case_type": case.case_type,
         "clinical": _clinical_context(case),
@@ -325,6 +452,8 @@ def _run_ai(db, case: Case) -> None:
         "couple": results.get("couple"),
         "secondary": sec,
         "carrier": results.get("carrier"),
+        "ncv_candidates": ncv_for_ai,
+        "mito_findings": mito_for_ai,
     }
     if case.case_type == "couple":
         c = results.get("couple") or {}
@@ -360,15 +489,21 @@ def _run_ai(db, case: Case) -> None:
         findings.append({**f, "acmg": merged, "include": f["report_section"] != "not_reported"})
     data["findings"] = findings
     data["reviewer_attention"] = attention
+    hpo_ids = [t["id"] for t in (case.hpo_terms or []) if not t.get("excluded")]
+    _enforce_per_finding_phenotype(data, findings, pool, hpo_ids)
     case.ai_result = data
     case.ai_usage = usage
     case.ai_flag = data["result_flag"]
+    # Serialise Recommendation Pydantic objects to plain dicts for JSON storage
+    recs = [r.model_dump() if hasattr(r, "model_dump") else r for r in data["recommendations"]]
     case.review = {
         "flag": data["result_flag"],
         "summary_line": data["summary_line"],
         "findings": findings,
+        "ncv_findings": data.get("ncv_findings", []),
+        "mito_findings": data.get("mito_findings", []),
         "clinical_interpretation": data["clinical_interpretation"],
-        "recommendations": data["recommendations"],
+        "recommendations": recs,
         "limitations": data["limitations"],
         "reviewer_attention": attention,
         "source": "ai",
@@ -378,6 +513,41 @@ def _run_ai(db, case: Case) -> None:
     _event(db, case, "info", f"AI flag: {data['result_flag']} - {data['flag_rationale']}")
     if case.rule_flag and case.rule_flag != data["result_flag"]:
         _event(db, case, "warning", f"AI flag ({data['result_flag']}) differs from rule-based flag ({case.rule_flag}) - review carefully")
+
+
+def _enforce_per_finding_phenotype(data: dict, findings: list[dict], pool: dict[str, dict],
+                                   hpo_ids: list[str]) -> None:
+    """Hard per-finding phenotype guard.
+
+    primary  requires phenotype_score >= 0.30  → downgrade to vus
+    vus      requires phenotype_score > 0       → downgrade to not_reported
+
+    Skipped when no HPO terms are present (no basis to judge phenotype fit)."""
+    if not hpo_ids:
+        return
+    min_primary = 0.30
+    for f in findings:
+        v = pool.get(f.get("variant_key"), {})
+        score = v.get("phenotype_score") or 0.0
+        gene = v.get("gene", f.get("variant_key", "?"))
+        hgvs = v.get("hgvsc") or v.get("variant_id", "")
+        section = f.get("report_section")
+        if section == "primary" and score < min_primary:
+            f["report_section"] = "vus"
+            f["include"] = True
+            data["reviewer_attention"].insert(
+                0,
+                f"{gene} {hgvs}: moved from primary to VUS — phenotype score {score:.2f} is below "
+                f"the {min_primary:.2f} required to claim this variant explains the phenotype. "
+                "If the gene-disease link really fits this presentation, set it back to primary manually.")
+        elif section == "vus" and score == 0.0:
+            f["report_section"] = "not_reported"
+            f["include"] = False
+            data["reviewer_attention"].insert(
+                0,
+                f"{gene} {hgvs}: removed from VUS section — phenotype score is 0.00 (gene's known "
+                "diseases share no HPO terms with this patient). It is kept in the candidates tab. "
+                "If you believe this gene is relevant, add it back manually.")
 
 
 def default_clinical_history(case: Case) -> str:
@@ -399,19 +569,19 @@ def default_clinical_history(case: Case) -> str:
 
 
 def _with_report_fields(case: Case, review: dict) -> dict:
-    """Report-level text the reviewer confirms: clinical history, CNV statement."""
+    """Report-level text the reviewer confirms: clinical history, CNV, NCV, mito statements."""
     review.setdefault("clinical_history_text", default_clinical_history(case))
     if case.case_type != "couple":
         if review.get("flag") == "NEGATIVE":  # the lab's standard negative-report recommendations
             review["recommendations"] = list(RECOMMENDATIONS_NEGATIVE)
-        # Use actual CNV text when BAM analysis was run; fall back to standard template wording
+
+        # ---- CNV -----------------------------------------------------------------
         all_cnv_dicts: list[dict] = []
         for role_calls in ((case.results or {}).get("cnv_calls") or {}).values():
             all_cnv_dicts.extend(role_calls)
         if all_cnv_dicts:
             calls = cnv_calls_from_dicts(all_cnv_dicts)
             review.setdefault("cnv_text", cnv_report_text(calls))
-            # Drop the standard "not analysed" disclaimer — CNVkit was actually run
             review["reviewer_attention"] = [
                 a for a in review.get("reviewer_attention", [])
                 if "does not call copy-number" not in a
@@ -425,6 +595,44 @@ def _with_report_fields(case: Case, review: dict) -> dict:
             review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
                 "CNV statement is the standard template wording. This tool does not call copy-number variants - "
                 "confirm CNV analysis was performed, or edit the statement."]
+
+        # ---- NCV -----------------------------------------------------------------
+        ncv_findings = (case.results or {}).get("ncv_findings") or []
+        if ncv_findings:
+            # Build NCV text from stored findings
+            from .ncv import NcvResult, NcvFinding, ncv_report_text as _ncv_text
+            # Reconstruct a lightweight NcvResult for text generation
+            fake_result = NcvResult(
+                total=len(ncv_findings),
+                cryptic_splice_count=sum(1 for f in ncv_findings if f.get("ncv_category", "").startswith("cryptic_splice")),
+                utr_count=sum(1 for f in ncv_findings if f.get("ncv_category", "").startswith("utr")),
+                promoter_count=sum(1 for f in ncv_findings if f.get("ncv_category") == "promoter_review"),
+                clinvar_noncoding_count=sum(1 for f in ncv_findings if f.get("ncv_category") == "clinvar_noncoding"),
+            )
+            review.setdefault("ncv_text", _ncv_text(fake_result))
+            lp_ncv = [f for f in ncv_findings if f.get("ncv_class") == "likely_pathogenic"]
+            if lp_ncv:
+                genes = ", ".join(sorted({f["gene"] for f in lp_ncv}))
+                review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
+                    f"NCV analysis identified {len(lp_ncv)} likely-pathogenic non-coding variant(s) in {genes} — "
+                    f"review the NCV section and confirm with orthogonal evidence."]
+        else:
+            review.setdefault("ncv_text",
+                "Non-coding variant analysis was performed. No potentially significant "
+                "non-coding variants were identified.")
+
+        # ---- Mitochondrial -------------------------------------------------------
+        mito_findings = (case.results or {}).get("mito_findings") or []
+        mito_flag = (case.results or {}).get("mito_flag", "NOT_PERFORMED")
+        if mito_findings:
+            pathogenic_mito = [f for f in mito_findings if f.get("classification") == "Pathogenic"]
+            if pathogenic_mito:
+                review["reviewer_attention"] = list(review.get("reviewer_attention", [])) + [
+                    f"Mitochondrial analysis: {len(pathogenic_mito)} confirmed-pathogenic mtDNA variant(s) "
+                    f"identified — review the mitochondrial findings section."]
+        if mito_flag == "NOT_PERFORMED":
+            review.setdefault("mito_text", "No mitochondrial variants were detected in this sample.")
+
     return review
 
 
@@ -458,13 +666,16 @@ def draft_from_rules(case: Case, pool: dict[str, dict]) -> dict:
         for v in vs:
             findings.append(_rule_finding(v, "secondary"))
     for v in (case.results or {}).get("carrier") or []:
-        findings.append(_rule_finding(v, "carrier"))
+        f = _rule_finding(v, "carrier")
+        f["include"] = False  # carrier findings are supplementary; analyst opts in per finding
+        findings.append(f)
     # one entry per variant: the first (most specific) section wins
     seen, unique = set(), []
     for f in findings:
         if f["variant_key"] not in seen:
             seen.add(f["variant_key"])
             unique.append(f)
+    reported_keys = {f["variant_key"] for f in unique}
     for f in unique:
         v = pool[f["variant_key"]]
         if not acmg.is_plp(v) and clinvar_pathogenic(v):
@@ -472,12 +683,22 @@ def draft_from_rules(case: Case, pool: dict[str, dict]) -> dict:
                 f"{v['gene']} {v.get('hgvsc')}: ClinVar {v.get('clinvar_sig')} ({v.get('clinvar_stars')}*) but "
                 f"automated criteria total {v['acmg']['points']} points ({v['acmg']['classification']}) - "
                 "add the supporting evidence or set the classification before approval")
+    # Flag ClinVar P/LP candidates excluded from primary due to weak phenotype match
+    for c in (case.results or {}).get("candidates", []):
+        if c["key"] in reported_keys:
+            continue
+        if clinvar_pathogenic(c) and not acmg.is_plp(c):
+            ps = c.get("phenotype_score") or 0
+            attention.append(
+                f"{c['gene']} {c.get('hgvsc')}: ClinVar {c.get('clinvar_sig')} ({c.get('clinvar_stars')}*) — "
+                f"not promoted to primary because phenotype match is weak (score {ps:.2f}). "
+                "Review gene–disease relevance manually before reporting.")
     return {
         "flag": rf["flag"],
         "summary_line": rf["reason"],
         "findings": unique,
         "clinical_interpretation": "",
-        "recommendations": ["Genetic counselling is recommended to discuss these results."],
+        "recommendations": [{"urgency": "RECOMMENDED", "text": "Genetic counselling is recommended to discuss these results."}],
         "limitations": [],
         "reviewer_attention": attention,
         "source": "rules",
@@ -508,10 +729,13 @@ def _run_agent_skills(db, case: Case) -> None:
         acmg_evaluation,
         cadd_revel,
         clinvar_evidence,
+        cnv_analysis,
         gene_disease,
         gnomad_analysis,
         hpo_matching,
         inheritance_analysis,
+        mito_analysis,
+        ncv_analysis,
         report_generation,
         spliceai_analysis,
         variant_prioritization,
@@ -521,6 +745,12 @@ def _run_agent_skills(db, case: Case) -> None:
 
     results = case.results or {}
     candidates = results.get("candidates", [])
+    # Pass the FULL variant pool to the agent so NCV and mito skills can access
+    # non-coding and MT variants that are not in the coding candidates list.
+    all_variants_pool: list[dict] = list({v["key"]: v for v in
+                                          list(results.get("candidates") or []) +
+                                          [v for vs in (results.get("secondary") or {}).values() for v in vs] +
+                                          list(results.get("carrier") or [])}.values())
     hpo_ids = [t["id"] for t in case.hpo_terms if not t.get("excluded")]
 
     case_info = {
@@ -528,9 +758,11 @@ def _run_agent_skills(db, case: Case) -> None:
         "case_type": case.case_type,
         "clinical_history": case.clinical_history or "",
         "manual_hpo": case.manual_hpo or [],
+        "has_bam": any(getattr(case.sample(r), "bam_path", None)
+                       for r in ROLES.get(case.case_type, []) if case.sample(r)),
     }
     runtime_inputs = {
-        "variants": candidates,
+        "variants": all_variants_pool,
         "candidates": candidates,
         "case_type": case.case_type,
         "hpo_ids": hpo_ids,
@@ -538,6 +770,9 @@ def _run_agent_skills(db, case: Case) -> None:
         "rule_flag": results.get("rule_flag"),
         "secondary": results.get("secondary", {}),
         "carrier": results.get("carrier", []),
+        "ncv_findings": results.get("ncv_findings", []),
+        "mito_findings": results.get("mito_findings", []),
+        "mito_flag": results.get("mito_flag", "NOT_PERFORMED"),
     }
 
     agent = AnalysisAgent()

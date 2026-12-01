@@ -2,8 +2,9 @@
 
 Only criteria computable from annotation are applied here. Phenotype-specific
 (PP4), functional (PS3/BS3), segregation (PP1/BS4) and protein-position
-(PS1/PM5/PM1) evidence are left to the AI interpreter and the reviewing
-scientist. Classification uses the Bayesian points system (Tavtigian 2020).
+(PM5/PM1) evidence are left to the AI interpreter and the reviewing
+scientist. Classification uses the original ACMG/AMP combining rules
+(Richards et al. 2015, Table 5), matching the validated acmg_local pipeline.
 """
 from __future__ import annotations
 
@@ -48,7 +49,9 @@ PARALOG_PRONE_GENES = {
 POINTS = {"VeryStrong": 8, "Strong": 4, "Moderate": 2, "Supporting": 1}
 CLASS_ORDER = ["Pathogenic", "Likely pathogenic", "Uncertain significance", "Likely benign", "Benign"]
 SHORT = {"Pathogenic": "P", "Likely pathogenic": "LP", "Uncertain significance": "VUS",
-         "Likely benign": "LB", "Benign": "B"}
+         "Likely benign": "LB", "Benign": "B",
+         # acmg_engine capitalises "Pathogenic" in both words
+         "Likely Pathogenic": "LP", "Uncertain Significance": "VUS", "Likely Benign": "LB"}
 
 
 def _crit(code: str, strength: str, reason: str, source: str = "auto") -> dict:
@@ -59,20 +62,47 @@ def _crit(code: str, strength: str, reason: str, source: str = "auto") -> dict:
 
 
 def classify_points(criteria: list[dict]) -> tuple[int, str]:
-    if any(c["code"] == "BA1" for c in criteria):
-        return -99, "Benign"
-    pts = sum(c["points"] for c in criteria)
-    if pts >= 10:
-        cls = "Pathogenic"
-    elif pts >= 6:
-        cls = "Likely pathogenic"
-    elif pts >= 0:
-        cls = "Uncertain significance"
-    elif pts >= -6:
-        cls = "Likely benign"
-    else:
-        cls = "Benign"
-    return pts, cls
+    """ACMG/AMP 2015 combining rules (Richards et al. 2015, Table 5).
+    Points are shown in the UI for transparency; the tier comes from the rule logic."""
+    p = [c for c in criteria if not c["code"].startswith("B")]
+    b = [c for c in criteria if c["code"].startswith("B")]
+    pvs = sum(1 for c in p if c["strength"] == "VeryStrong")
+    ps  = sum(1 for c in p if c["strength"] == "Strong")
+    pm  = sum(1 for c in p if c["strength"] == "Moderate")
+    pp  = sum(1 for c in p if c["strength"] == "Supporting")
+    ba  = sum(1 for c in b if c["strength"] == "StandAlone")
+    bs  = sum(1 for c in b if c["strength"] == "Strong")
+    bp  = sum(1 for c in b if c["strength"] == "Supporting")
+    pts = pvs * 8 + ps * 4 + pm * 2 + pp - ba * 99 - bs * 4 - bp
+    if ba >= 1:
+        return pts, "Benign"
+    if bs >= 2:
+        return pts, "Benign"
+    if p and b:  # conflicting evidence → VUS
+        return pts, "Uncertain significance"
+    if any([
+        pvs >= 1 and ps >= 1,
+        pvs >= 1 and pm >= 2,
+        pvs >= 1 and pm >= 1 and pp >= 1,
+        pvs >= 1 and pp >= 2,
+        ps >= 2,
+        ps >= 1 and pm >= 3,
+        ps >= 1 and pm >= 2 and pp >= 2,
+        ps >= 1 and pm >= 1 and pp >= 4,
+    ]):
+        return pts, "Pathogenic"
+    if any([
+        pvs >= 1 and pm >= 1,
+        ps >= 1 and pm >= 1,
+        ps >= 1 and pp >= 2,
+        pm >= 3,
+        pm >= 2 and pp >= 2,
+        pm >= 1 and pp >= 4,
+    ]):
+        return pts, "Likely pathogenic"
+    if any([bs >= 1 and bp >= 1, bp >= 2]):
+        return pts, "Likely benign"
+    return pts, "Uncertain significance"
 
 
 def _pvs1(v: dict, g: GeneInfo) -> dict | None:
@@ -148,9 +178,9 @@ def evaluate(v: dict, g: GeneInfo, case_type: str, parentage_confirmed: bool) ->
     elif af is not None and af > bs1_cut:
         crit.append(_crit("BS1", "Strong", f"gnomAD grpmax allele frequency {af:.3%}{pop} greater than expected for disorder"))
     elif not af:
-        crit.append(_crit("PM2", "Supporting", "Absent from gnomAD exomes/genomes"))
+        crit.append(_crit("PM2", "Moderate", "Absent from gnomAD exomes/genomes"))
     elif recessive_gene and af <= 0.0001:
-        crit.append(_crit("PM2", "Supporting", f"Very rare in gnomAD ({af:.4%}), consistent with recessive disease"))
+        crit.append(_crit("PM2", "Moderate", f"Very rare in gnomAD ({af:.4%}), consistent with recessive disease"))
 
     # --- null variant ---
     p = _pvs1(v, g)
@@ -217,10 +247,17 @@ def evaluate(v: dict, g: GeneInfo, case_type: str, parentage_confirmed: bool) ->
     if v["vtype"] == "synonymous" and (sai is None or sai <= 0.1):
         crit.append(_crit("BP7", "Supporting", "Synonymous with no predicted splice impact"))
 
-    # --- reputable source (legacy PP5/BP6, flagged as such) ---
+    # --- ClinVar evidence: PS1 for missense, PP5 for other pathogenic, BP6 for benign ---
     if clinvar_pathogenic(v, min_stars=2):
-        crit.append(_crit("PP5", "Strong" if (v.get("clinvar_stars") or 0) >= 3 else "Supporting",
-                          f"ClinVar {v.get('clinvar_sig')} ({v.get('clinvar_stars')}*)", source="clinvar"))
+        if v["vtype"] == "missense":
+            # PS1 (Strong): same amino acid change established pathogenic — matches acmg_local engine
+            crit.append(_crit("PS1", "Strong",
+                              f"ClinVar {v.get('clinvar_sig')} ({v.get('clinvar_stars')}★) — same AA change reported pathogenic",
+                              source="clinvar"))
+        else:
+            # PP5: reputable source (non-missense variant)
+            crit.append(_crit("PP5", "Strong" if (v.get("clinvar_stars") or 0) >= 3 else "Supporting",
+                              f"ClinVar {v.get('clinvar_sig')} ({v.get('clinvar_stars')}*)", source="clinvar"))
     elif v.get("clinvar_category") in ("B", "LB") and (v.get("clinvar_stars") or 0) >= 2:
         crit.append(_crit("BP6", "Supporting", f"ClinVar {v.get('clinvar_sig')} ({v.get('clinvar_stars')}*)",
                           source="clinvar"))

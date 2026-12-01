@@ -10,15 +10,19 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import sys as _sys
+
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from a2wsgi import WSGIMiddleware
 
 from .. import ai, pipeline, report
 from ..annotate import tools_available
 from ..cnv import cnvkit_available as _cnvkit_available
+from ..spliceai_realtime import spliceai_available as _spliceai_pkg_available
 from ..config import settings
 from ..db import Case, Event, Sample, SessionLocal, init_db, now
 from ..resources import kb
@@ -39,12 +43,28 @@ async def lifespan(_app: FastAPI):
         c.status, c.error = "failed", "Interrupted by server restart - click Run full analysis to restart"
     db.commit()
     db.close()
+    # Pre-import spliceai in the main thread so background pipeline threads can
+    # use it safely — spliceai/__init__.py registers a SIGINT handler which only
+    # works in the main thread; calling this once here caches the module.
+    _spliceai_pkg_available()
     yield
 
 
 app = FastAPI(title="WES AI Analyser", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
+
+# Mount the LLM chat UI at /chat so both apps run from one server.
+# The Flask app reads GROQ_API_KEY from the environment (already set in .env).
+_LLM_DIR = Path("/home/anderson/Projects/LLM_development/llm")
+if _LLM_DIR.exists() and str(_LLM_DIR) not in _sys.path:
+    _sys.path.insert(0, str(_LLM_DIR))
+try:
+    from webui.app import app as _llm_flask_app  # type: ignore
+    app.mount("/chat", WSGIMiddleware(_llm_flask_app))
+    log.info("LLM chat UI mounted at /chat")
+except Exception as _e:
+    log.warning("LLM chat UI not mounted: %s", _e)
 
 
 def _local(dt, fmt: str = "%d %b %Y, %H:%M") -> str:
@@ -217,7 +237,8 @@ def index(request: Request, db=Depends(get_db), user=Depends(current_user)):
 def system(request: Request, user=Depends(current_user)):
     k = kb()
     return templates.TemplateResponse(request, "system.html", {
-        "tools": {**tools_available(), "cnvkit": _cnvkit_available()},
+        "tools": {**tools_available(), "cnvkit": _cnvkit_available(),
+                  "spliceai_realtime": _spliceai_pkg_available()},
         "kb_warnings": k.warnings, "genes": len(k.genes),
         "hpo_terms": len(k.ontology.terms) if k.ontology else 0, "ai": ai.available(),
         "settings": settings, "user": user, "nav": "system"})
@@ -385,6 +406,15 @@ def run(case_id: int, db=Depends(get_db), user=Depends(current_user)):
     return RedirectResponse(f"/cases/{case.id}", status_code=303)
 
 
+@app.post("/cases/{case_id}/cancel")
+def cancel_case(case_id: int, db=Depends(get_db), user=Depends(current_user)):
+    case = _case_or_404(db, case_id)
+    if case.status not in ("processing", "queued"):
+        raise HTTPException(409, "Case is not running")
+    pipeline.cancel(case_id)
+    return RedirectResponse(f"/cases/{case.id}", status_code=303)
+
+
 @app.post("/cases/{case_id}/rerun-ai")
 def rerun_ai(case_id: int, db=Depends(get_db), user=Depends(current_user)):
     case = _case_or_404(db, case_id)
@@ -482,6 +512,7 @@ def case_data(case_id: int, db=Depends(get_db), user=Depends(current_user)):
         "carrier": res.get("carrier"), "couple": res.get("couple"), "warnings": res.get("warnings", []),
         "hpo_terms": c.hpo_terms, "phenotype_ai": c.phenotype_ai, "roles": [s.role for s in c.samples],
         "gene_list": res.get("gene_list", []), "has_coverage": bool(c.coverage_path),
+        "agent_log": c.agent_log,
     }
 
 

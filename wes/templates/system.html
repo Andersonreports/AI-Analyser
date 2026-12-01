@@ -3,33 +3,186 @@
 {% block title %}System status - Exome AI{% endblock %}
 {% block crumbs %}<b>System status</b>{% endblock %}
 {% block content %}
-{% set labels = {'bcftools': 'Variant file processor', 'tabix': 'Variant file indexer', 'vep': 'Variant annotation engine', 'vep_cache': 'Annotation reference cache', 'fasta': 'Reference genome', 'clinvar': 'Clinical variant database', 'alphamissense': 'Missense impact predictor', 'revel': 'Missense impact predictor (optional)', 'spliceai': 'Splice impact predictor (optional)'} %}
-<div class="page-head"><div><h1>System status</h1><p>Tools, annotation resources and analysis settings used by the pipeline.</p></div></div>
+
+{# ---- classify tools into required / accuracy-critical / optional ---- #}
+{% set required_keys    = ['bcftools','tabix','vep','vep_cache','fasta','clinvar'] %}
+{% set accuracy_keys    = ['alphamissense','revel','spliceai','cadd'] %}
+{% set optional_keys    = ['cnvkit'] %}
+{% set labels = {
+  'bcftools':      'bcftools — variant file processor',
+  'tabix':         'tabix — index tool',
+  'vep':           'Ensembl VEP — annotation engine',
+  'vep_cache':     'VEP cache (homo_sapiens / GRCh38)',
+  'fasta':         'Reference genome (GRCh38)',
+  'clinvar':       'ClinVar (pathogenicity database)',
+  'alphamissense': 'AlphaMissense — missense AI score',
+  'revel':         'REVEL — missense pathogenicity score',
+  'spliceai':      'SpliceAI — cryptic splice / NCV score',
+  'cadd':          'CADD — UTR & non-coding impact score',
+  'cnvkit':        'CNVkit — CNV calling from BAM',
+} %}
+{% set impacts = {
+  'bcftools':      'Pipeline cannot start',
+  'tabix':         'Pipeline cannot start',
+  'vep':           'No variant annotation — pipeline cannot run',
+  'vep_cache':     'Annotation falls back to Ensembl REST (slow, no SpliceAI/CADD)',
+  'fasta':         'No HGVS notation; splice-site normalisation skipped',
+  'clinvar':       'No ClinVar P/LP classification; PS1/PM5 criteria unavailable',
+  'alphamissense': 'AlphaMissense missense scores absent; PP3/BP4 less accurate',
+  'revel':         'REVEL missense scores absent; PP3/BP4 less accurate',
+  'spliceai':      'Cryptic splice / NCV analysis disabled (most impactful gap)',
+  'cadd':          'UTR & intronic CADD scoring disabled; some NCV findings missed',
+  'cnvkit':        'CNV analysis unavailable (exon deletions/duplications not called)',
+} %}
+{% set setup_cmds = {
+  'revel':    './scripts/download_resources.sh medium',
+  'spliceai': './scripts/download_resources.sh spliceai',
+  'cadd':     './scripts/download_resources.sh cadd',
+  'cnvkit':   './scripts/setup_cnv.sh',
+} %}
+
+{# ---- count missing items (simple loops, Jinja2-safe) ---- #}
+{% set n_req_ok = namespace(v=0) %}
+{% for k in required_keys %}{% if tools.get(k) %}{% set n_req_ok.v = n_req_ok.v + 1 %}{% endif %}{% endfor %}
+{% set n_acc_ok = namespace(v=0) %}
+{% for k in accuracy_keys %}{% if tools.get(k) %}{% set n_acc_ok.v = n_acc_ok.v + 1 %}{% endif %}{% endfor %}
+
+<div class="page-head">
+  <div>
+    <h1>System status</h1>
+    <p>Tools, annotation resources and pipeline settings.
+      {% if n_req_ok.v == required_keys|length and n_acc_ok.v == accuracy_keys|length %}
+        <span class="flag flag-NEGATIVE" style="vertical-align:middle">ALL RESOURCES READY — FULL ACCURACY</span>
+      {% elif n_req_ok.v == required_keys|length %}
+        <span class="flag flag-INCONCLUSIVE" style="vertical-align:middle">CORE OK — ACCURACY PLUGINS MISSING</span>
+      {% else %}
+        <span class="flag flag-POSITIVE" style="vertical-align:middle">REQUIRED RESOURCES MISSING</span>
+      {% endif %}
+    </p>
+  </div>
+</div>
+
 <div class="grid g2">
-  <div class="card">
-    <div class="card-head"><h2>Tools &amp; annotation resources</h2></div>
-    <div class="card-body" style="padding-top:6px;padding-bottom:6px">
-      {% for k, v in tools.items() %}
-      <div class="sys-row"><span>{{ labels.get(k, k) }}</span>
-        {% if v %}<span class="flag flag-NEGATIVE">AVAILABLE</span>{% elif k in ('revel', 'spliceai') %}<span class="flag" style="color:var(--muted);border-color:var(--line)">NOT INSTALLED</span>{% else %}<span class="flag flag-POSITIVE">MISSING</span>{% endif %}</div>
-      {% endfor %}
-      <div class="sys-row"><span>AI assistant</span>
-        {% if ai %}<span class="flag flag-NEGATIVE">CONNECTED</span>{% else %}<span class="flag flag-INCONCLUSIVE">NOT CONFIGURED</span>{% endif %}</div>
+  {# ---- left column: tool status ---- #}
+  <div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Required tools &amp; resources</h2>
+        <small style="color:var(--muted)">Pipeline cannot run without these</small></div>
+      <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+        {% for k in required_keys %}
+        {% set ok = tools.get(k, false) %}
+        <div class="sys-row">
+          <span>{{ labels[k] }}</span>
+          {% if ok %}<span class="flag flag-NEGATIVE">OK</span>
+          {% else %}<span class="flag flag-POSITIVE">MISSING</span>{% endif %}
+        </div>
+        {% if not ok %}<div style="font-size:12px;color:#c0392b;padding:2px 0 6px 4px">{{ impacts[k] }}</div>{% endif %}
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Accuracy plugins</h2>
+        <small style="color:var(--muted)">Missing = reduced classification accuracy</small></div>
+      <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+        {% for k in accuracy_keys %}
+        {% set ok = tools.get(k, false) %}
+        <div class="sys-row">
+          <span>{{ labels[k] }}</span>
+          {% if ok %}<span class="flag flag-NEGATIVE">OK</span>
+          {% else %}<span class="flag flag-INCONCLUSIVE">NOT INSTALLED</span>{% endif %}
+        </div>
+        {% if not ok %}<div style="font-size:12px;color:#e67e22;padding:2px 0 6px 4px">{{ impacts[k] }}
+          {% if k in setup_cmds %}<br><code>{{ setup_cmds[k] }}</code>{% endif %}
+        </div>{% endif %}
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Optional tools</h2></div>
+      <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+        {% for k in optional_keys %}
+        {% set ok = tools.get(k, false) %}
+        <div class="sys-row">
+          <span>{{ labels[k] }}</span>
+          {% if ok %}<span class="flag flag-NEGATIVE">OK</span>
+          {% else %}<span class="flag" style="color:var(--muted);border-color:var(--line)">NOT INSTALLED</span>{% endif %}
+        </div>
+        {% if not ok %}<div style="font-size:12px;color:var(--muted);padding:2px 0 6px 4px">{{ impacts[k] }}
+          {% if k in setup_cmds %}<br><code>{{ setup_cmds[k] }}</code>{% endif %}
+        </div>{% endif %}
+        {% endfor %}
+        <div class="sys-row">
+          <span>AI interpretation
+            {% if settings.ai_backend == 'groq' %}(Groq &middot; {{ settings.groq_model }}){% else %}(Claude &middot; {{ settings.anthropic_model }}){% endif %}
+          </span>
+          {% if ai %}<span class="flag flag-NEGATIVE">CONNECTED</span>
+          {% else %}<span class="flag flag-INCONCLUSIVE">NOT CONFIGURED</span>{% endif %}
+        </div>
+        {% if not ai %}<div style="font-size:12px;color:#e67e22;padding:2px 0 6px 4px">Set <code>{% if settings.ai_backend == 'groq' %}GROQ_API_KEY{% else %}ANTHROPIC_API_KEY{% endif %}</code> in <code>.env</code> for AI interpretation.</div>{% endif %}
+      </div>
     </div>
   </div>
-  <div class="card">
-    <div class="card-head"><h2>Knowledge base &amp; thresholds</h2></div>
-    <div class="card-body">
-      <div class="kv">
-        <div>Genes with annotations</div><div>{{ '{:,}'.format(genes) }}</div>
-        <div>HPO terms</div><div>{{ '{:,}'.format(hpo_terms) }}</div>
-        <div>Capture targets</div><div class="small">{{ settings.targets_bed.name if settings.targets_bed and settings.targets_bed.exists() else 'none' }} (&plusmn;{{ settings.targets_padding }} bp)</div>
-        <div>Max AF dominant / recessive</div><div>{{ settings.af_dominant }} / {{ settings.af_recessive }}</div>
-        <div>Min DP / GQ / allele balance</div><div>{{ settings.min_dp }} / {{ settings.min_gq }} / {{ settings.min_ab_het }}</div>
-        <div>AI candidates per case</div><div>{{ settings.ai_max_candidates }}</div>
-        <div>AI effort</div><div>{{ settings.ai_effort }}</div>
+
+  {# ---- right column: KB + accuracy guide ---- #}
+  <div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Knowledge base &amp; thresholds</h2></div>
+      <div class="card-body">
+        <div class="kv">
+          <div>Genes with annotations</div><div>{{ '{:,}'.format(genes) }}</div>
+          <div>HPO terms</div><div>{{ '{:,}'.format(hpo_terms) }}</div>
+          <div>Capture targets</div><div class="small">{{ settings.targets_bed.name if settings.targets_bed and settings.targets_bed.exists() else 'none' }} (&plusmn;{{ settings.targets_padding }} bp)</div>
+          <div>Max AF dominant / recessive</div><div>{{ settings.af_dominant }} / {{ settings.af_recessive }}</div>
+          <div>Min DP / GQ / allele balance</div><div>{{ settings.min_dp }} / {{ settings.min_gq }} / {{ settings.min_ab_het }}</div>
+          <div>AI candidates per case</div><div>{{ settings.ai_max_candidates }}</div>
+          <div>AI effort</div><div>{{ settings.ai_effort }}</div>
+        </div>
+        {% if kb_warnings %}<div class="divider"></div>{% for w in kb_warnings %}<div class="warn">{{ w }}</div>{% endfor %}{% endif %}
       </div>
-      {% if kb_warnings %}<div class="divider"></div>{% for w in kb_warnings %}<div class="warn">{{ w }}</div>{% endfor %}{% endif %}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Analysis accuracy guide</h2></div>
+      <div class="card-body">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead><tr style="border-bottom:1px solid var(--line)">
+            <th style="text-align:left;padding:4px 8px 6px 0">What is analysed</th>
+            <th style="text-align:left;padding:4px 0 6px 0">Accuracy level</th>
+          </tr></thead>
+          <tbody>
+            <tr><td style="padding:5px 8px 5px 0">Coding variants (stop, frameshift, missense)</td>
+              <td><span class="flag flag-NEGATIVE" style="font-size:11px">HIGH</span> always available</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">Missense pathogenicity (PP3/BP4)</td>
+              <td>{% if tools.get('revel') and tools.get('alphamissense') %}<span class="flag flag-NEGATIVE" style="font-size:11px">HIGH</span> REVEL + AlphaMissense
+              {% elif tools.get('alphamissense') %}<span class="flag flag-INCONCLUSIVE" style="font-size:11px">MEDIUM</span> AlphaMissense only (install REVEL)
+              {% else %}<span class="flag flag-POSITIVE" style="font-size:11px">LOW</span> SIFT/PolyPhen only{% endif %}</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">Cryptic splice / NCV (deep intronic)</td>
+              <td>{% if tools.get('spliceai') %}<span class="flag flag-NEGATIVE" style="font-size:11px">HIGH</span> SpliceAI precomputed files
+              {% elif tools.get('spliceai_realtime') %}<span class="flag flag-INCONCLUSIVE" style="font-size:11px">GOOD</span> SpliceAI realtime (+2–5 min/case)
+              {% else %}<span class="flag flag-POSITIVE" style="font-size:11px">NONE</span> SpliceAI not installed — run <code>./scripts/setup_spliceai.sh</code>{% endif %}</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">UTR / promoter NCV (CADD-based)</td>
+              <td>{% if tools.get('cadd') %}<span class="flag flag-NEGATIVE" style="font-size:11px">HIGH</span> CADD v1.7
+              {% elif not tools.get('vep_cache') %}<span class="flag flag-POSITIVE" style="font-size:11px">NONE</span> REST fallback, no CADD
+              {% else %}<span class="flag flag-INCONCLUSIVE" style="font-size:11px">PARTIAL</span> ClinVar only (install CADD){% endif %}</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">Mitochondrial variants</td>
+              <td><span class="flag flag-NEGATIVE" style="font-size:11px">HIGH</span> curated MITOMAP list always active</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">CNV (exon del/dup from BAM)</td>
+              <td>{% if tools.get('cnvkit') %}<span class="flag flag-NEGATIVE" style="font-size:11px">AVAILABLE</span>{% else %}<span class="flag" style="font-size:11px;color:var(--muted);border-color:var(--line)">NOT INSTALLED</span>{% endif %}</td></tr>
+            <tr><td style="padding:5px 8px 5px 0">AI interpretation &amp; report narrative</td>
+              <td>{% if ai %}<span class="flag flag-NEGATIVE" style="font-size:11px">ACTIVE</span>{% else %}<span class="flag flag-INCONCLUSIVE" style="font-size:11px">RULES ONLY</span>{% endif %}</td></tr>
+          </tbody>
+        </table>
+        <div class="divider"></div>
+        <p style="font-size:12px;color:var(--muted);margin:0">
+          To install all missing plugins in one command:<br>
+          <code>./scripts/download_resources.sh medium</code> — REVEL + VEP cache (~35 GB)<br>
+          <code>./scripts/download_resources.sh spliceai</code> — SpliceAI scores (~32 GB)<br>
+          <code>./scripts/download_resources.sh cadd</code> — CADD scores (~115 GB)<br>
+          <code>./scripts/setup_cnv.sh</code> — CNVkit (pip, fast)
+        </p>
+      </div>
     </div>
   </div>
 </div>

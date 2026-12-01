@@ -20,7 +20,12 @@ X_MODES = {"XL", "XLR", "XLD"}
 
 
 def is_candidate(v: dict, role: str = "proband") -> bool:
-    """Generic rarity + consequence pre-filter."""
+    """Generic rarity + consequence pre-filter.
+
+    Non-coding variants (UTR, deep intronic, upstream) only enter the standard
+    inheritance/ACMG pipeline when they carry a high-confidence SpliceAI score
+    (≥ 0.5).  Lower-scoring NCVs are handled separately by the NCV skill.
+    """
     if not v["gt_ok"].get(role) or v["zygosity"].get(role) in ("ref", "no_call"):
         return False
     af = v.get("pop_af") or 0.0
@@ -31,7 +36,11 @@ def is_candidate(v: dict, role: str = "proband") -> bool:
         return True
     if v["vtype"] in ("lof", "missense", "inframe"):
         return True
-    if (v.get("spliceai") or 0) >= 0.2:
+    # High-confidence cryptic splice: include in standard candidate pipeline
+    if (v.get("spliceai") or 0) >= 0.5:
+        return True
+    # Moderate SpliceAI only for variants that are already annotated as splice-region
+    if v["vtype"] == "splice_region" and (v.get("spliceai") or 0) >= 0.2:
         return True
     if v["vtype"] == "splice_region":
         return True

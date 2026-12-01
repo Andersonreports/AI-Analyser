@@ -2,223 +2,739 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{{ title }} - {{ case.accession }}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WES Report {{ case.accession }} — {{ (first.name or first.patient_id) if first else '' }}</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-  @page {
-    size: Letter; margin: 24mm 15mm 18mm 17mm;
-    @right-middle {
-      content: "Page " counter(page) " of " counter(pages);
-      font: 9pt "Liberation Sans", Arial, sans-serif; color: #000; white-space: nowrap;
-      transform: rotate(-90deg); text-align: center; width: 30mm;
-    }
+@page {
+  size: A4; margin: 18mm 14mm 16mm 14mm;
+  @bottom-center {
+    content: "Page " counter(page) " of " counter(pages);
+    font: 9pt "Liberation Sans", Arial, sans-serif; color: #64748b;
   }
-  * { box-sizing: border-box; }
-  body { font-family: "Liberation Sans", Arial, Helvetica, sans-serif; font-size: 9.33pt; line-height: 1.5; color: #232529; }
-  h1 { font-family: "Trebuchet MS", "Ubuntu", "DejaVu Sans", Arial, sans-serif; font-size: 22pt; font-weight: bold; color: #155da6;
-       text-align: center; margin: 0 0 4px; letter-spacing: .3px; }
-  .subtitle { text-align: center; color: #444; font-size: 9.5pt; margin: 0 0 10px; }
-  h2 { font-size: 11.3pt; font-weight: bold; color: #1a467c; margin: 15px 0 5px; page-break-after: avoid; }
-  .subhead { page-break-after: avoid; }
-  p { margin: 0 0 6px; }
-  .letterhead { text-align: left; margin: -12mm 0 4mm; }
-  .letterhead img { max-width: 100%; max-height: 22mm; }
+}
 
-  table.info { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
-  table.info td { width: 50%; background: #f0f0f0; border: 1px solid #222; padding: 7px 9px; font-weight: bold; font-size: 9.33pt; color: #0d0f13; height: 29px; vertical-align: middle; }
-  table.info td.blank { background: #f0f0f0; }
-  table.fam { width: 100%; border-collapse: collapse; margin: 2px 0 8px; font-size: 8.8pt; }
-  table.fam th, table.fam td { border: 1px solid #222; padding: 3px 7px; text-align: left; }
-  table.fam th { background: #f0f0f0; }
-  .who { font-weight: bold; color: #1a467c; margin: 8px 0 3px; }
+:root {
+  --navy: #0f2744;
+  --navy-mid: #1a3a5c;
+  --teal: #0e7490;
+  --teal-light: #e0f2fe;
+  --accent: #0d6e5f;
+  --accent-light: #ecfdf5;
+  --orange: #c2410c;
+  --orange-light: #fff7ed;
+  --amber: #92400e;
+  --amber-light: #fffbeb;
+  --red: #b91c1c;
+  --red-light: #fef2f2;
+  --slate: #475569;
+  --slate-light: #f8fafc;
+  --border: #e2e8f0;
+  --bg: #ffffff;
+  --fg: #0f172a;
+  --muted: #64748b;
+  --badge-vus: #64748b;
+  --badge-vus-bg: #f1f5f9;
+  --badge-lp: #c2410c;
+  --badge-lp-bg: #fff7ed;
+  --badge-p: #991b1b;
+  --badge-p-bg: #fee2e2;
+}
 
-  .box { border: 2px solid #111; text-align: center; font-weight: bold; padding: 7px 10px; margin: 6px 24px 8px 24px; font-size: 9.33pt; page-break-inside: avoid; }
-  .box.NEGATIVE { color: #25a76a; }
-  .box.POSITIVE { color: #c0392b; }
-  .box.INCONCLUSIVE { color: #b26a00; }
-  .box.CARRIER { color: #1a467c; }
-  .foot { font-size: 8pt; color: #232529; margin: 0 0 2px; padding-left: 4px; }
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: 'Inter', system-ui, 'Liberation Sans', Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg);
+  background: var(--bg);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0;
+}
+.page { max-width: 900px; margin: 0 auto; padding: 0 0 48px; }
 
-  ul { margin: 2px 0 6px 0; padding-left: 20px; }
-  li { margin-bottom: 3px; }
-  .just { text-align: justify; }
+/* Header */
+.header {
+  background: var(--navy);
+  color: white;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 20px 28px;
+  gap: 16px;
+}
+.header-left h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+.header-left p { font-size: 11px; color: #93c5fd; margin-top: 2px; font-weight: 400; letter-spacing: 0.03em; }
+.header-right {
+  text-align: right;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #bfdbfe;
+  line-height: 1.4;
+}
 
-  table.attr { margin: 6px auto 10px; border-collapse: collapse; width: 56%; }
-  table.attr td { border: 1px solid #111; padding: 6px 10px; text-align: center; font-size: 9.33pt; color: #0d0f13; }
-  table.attr td + td { font-weight: bold; }
+/* Patient info */
+.patient-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--border);
+  border-top: none;
+}
+.pfield { padding: 10px 16px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.pfield:nth-child(3n) { border-right: none; }
+.pfield-label { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.pfield-value { font-size: 13px; font-weight: 500; color: var(--fg); }
 
-  table.cls { width: 100%; border-collapse: collapse; margin: 6px 0 10px; page-break-inside: avoid; }
-  table.cls th { background: #fabe8f; border: 1px solid #111; padding: 6px; font-size: 9.33pt; color: #0d0f13; }
-  table.cls td { border: 1px solid #111; padding: 4px 7px; font-size: 9.33pt; color: #0d0f13; vertical-align: middle; }
-  table.cls td:first-child { text-align: center; width: 17%; }
+/* Sections */
+.section { padding: 28px 0 0; }
+.section-title { font-size: 15px; font-weight: 700; color: var(--fg); margin-bottom: 10px; padding-bottom: 8px; border-bottom: 2px solid var(--border); text-wrap: balance; }
+.section-head { background: var(--navy); color: #fff; font-weight: 700; font-size: 13px; padding: 8px 14px; margin: 24px 0 10px; page-break-after: avoid; }
 
-  table.var { width: 100%; border-collapse: collapse; margin: 4px 0 8px; page-break-inside: avoid; }
-  table.var th { background: #efefef; border: 1px solid #222; padding: 4px 6px; font-size: 8.4pt; text-align: left; }
-  table.var td { border: 1px solid #222; padding: 4px 6px; font-size: 8.4pt; vertical-align: top; }
-  .mono { font-family: "DejaVu Sans Mono", monospace; font-size: 7.8pt; }
-  .cls-P, .cls-LP { color: #b3261e; font-weight: bold; }
-  .cls-VUS { color: #9a5b00; font-weight: bold; }
-  .muted { color: #555; }
-  .small { font-size: 7.8pt; }
-  .interp { text-align: justify; margin: 2px 0 6px; }
+/* Clinical history box */
+.clin-box { background: var(--slate-light); border-left: 3px solid var(--teal); padding: 14px 18px; border-radius: 0 6px 6px 0; font-size: 13px; line-height: 1.7; }
+.clin-box strong { color: var(--navy-mid); }
 
-  .signs { margin-top: 12px; page-break-inside: avoid; }
-  .signs img { width: 100%; display: block; }
-  table.sig { width: 100%; border-collapse: collapse; }
-  table.sig td { width: 20%; padding: 26px 4px 0; vertical-align: top; font-size: 8.8pt; border: none; }
-  table.sig td b { display: block; }
-  table.sig td.line { border-top: 1px solid #777; }
+/* Summary box */
+.summary-box { background: var(--teal-light); border-left: 4px solid var(--teal); padding: 12px 16px; border-radius: 0 6px 6px 0; font-size: 13px; margin: 16px 0; }
 
-  table.gene { border-collapse: collapse; width: 100%; margin-top: 6px; font-size: 8pt; font-family: Calibri, Carlito, "Liberation Sans", Arial, sans-serif; }
-  table.gene th, table.gene td { border: 1px solid #111; padding: 2px 5px; text-align: center; }
-  table.gene th { font-weight: normal; font-size: 8pt; line-height: 1.2; }
-  table.gene td.g { font-style: italic; }
-  .appendix { page-break-before: always; }
-  .watermark { position: fixed; top: 38%; left: 8%; font-size: 100pt; color: rgba(190, 40, 30, .09); transform: rotate(-30deg); font-weight: bold; z-index: -1; }
-  .draftnote { color: #b3261e; font-size: 8.5pt; margin-top: 8px; }
+/* Tables */
+.tbl-wrap { overflow-x: auto; margin: 10px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+thead th { background: var(--navy); color: white; padding: 9px 10px; text-align: left; font-weight: 600; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; white-space: normal; word-break: normal; }
+tbody td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: normal; word-break: normal; overflow-wrap: break-word; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: var(--slate-light); }
+.tbl-label { font-size: 13px; font-weight: 600; margin: 16px 0 6px; color: var(--fg); }
+
+/* Filtering summary */
+.filter-tbl thead th { background: var(--navy-mid); }
+.filter-tbl tbody tr:nth-child(even) { background: var(--slate-light); }
+
+/* Variant interpretation boxes */
+.vbox { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 16px 0; }
+.vbox-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--border); gap: 8px; flex-wrap: wrap; }
+.vbox-gene { font-size: 14px; font-weight: 700; color: var(--navy-mid); }
+.vbox-loc { font-size: 11px; color: var(--muted); font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; margin-top: 3px; }
+.vbox-body { padding: 0; }
+.vfield-grid { display: grid; grid-template-columns: 160px 1fr; }
+.vfield { display: contents; }
+.vfield-k { padding: 7px 14px 7px 18px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--slate-light); }
+.vfield-v { padding: 7px 18px 7px 14px; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+.vfield:last-child .vfield-k, .vfield:last-child .vfield-v { border-bottom: none; }
+.clinical-corr { padding: 14px 18px; font-size: 13px; line-height: 1.7; border-top: 1px solid var(--border); }
+.clinical-corr h4 { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.clinical-corr ul { padding-left: 18px; margin: 6px 0; }
+.clinical-corr li { margin-bottom: 3px; }
+.vbox-orange { border-left: 4px solid var(--orange); }
+.vbox-teal   { border-left: 4px solid var(--teal); }
+.vbox-amber  { border-left: 4px solid var(--amber); }
+.vbox-slate  { border-left: 4px solid var(--slate); }
+.vbox-red    { border-left: 4px solid var(--red); }
+
+/* Badges */
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+.badge-vus      { background: var(--badge-vus-bg); color: var(--badge-vus); }
+.badge-lp       { background: var(--badge-lp-bg);  color: var(--badge-lp); }
+.badge-p        { background: var(--badge-p-bg);    color: var(--badge-p); }
+.badge-conflict { background: #fef3c7; color: #92400e; }
+.badge-neg      { background: #dcfce7; color: #166534; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+.badge-carrier  { background: #ede9fe; color: #5b21b6; font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+
+/* Tier headings */
+.tier-head { margin: 12px 0 8px; page-break-after: avoid; }
+.tier-label { display: inline-block; font-weight: 700; font-size: 11px; padding: 3px 10px; border-radius: 2px; letter-spacing: 0.3px; }
+.tier-label.T1 { background: var(--red); color: #fff; }
+.tier-label.T2 { background: var(--amber); color: #fff; }
+.tier-label.T3 { background: var(--slate); color: #fff; }
+.tier-label.NEG { background: #166534; color: #fff; }
+.tier-desc { font-size: 11px; color: var(--muted); margin-left: 8px; }
+
+/* Neg panel */
+.neg-panel-tbl thead th { background: var(--slate); }
+.neg-panel-tbl tbody tr:nth-child(even) { background: var(--slate-light); }
+.neg-result { color: #166534; font-weight: 600; }
+.gene-name { font-style: italic; font-weight: 600; }
+
+/* Recommendations */
+.recs { display: flex; flex-direction: column; gap: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.rec { display: flex; gap: 0; border-bottom: 1px solid var(--border); }
+.rec:last-child { border-bottom: none; }
+.rec-num { min-width: 42px; display: flex; align-items: flex-start; justify-content: center; padding-top: 14px; }
+.rec-circle { width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: white; flex-shrink: 0; }
+.rc-teal   { background: var(--teal); }
+.rc-orange { background: var(--orange); }
+.rc-navy   { background: var(--navy); }
+.rc-slate  { background: var(--slate); }
+.rec-content { padding: 12px 0 12px 4px; min-width: 0; }
+.rec-urg { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.rec-body { font-size: 12.5px; color: var(--fg); line-height: 1.6; }
+
+/* CNV note box */
+.cnv-note { background: var(--slate-light); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; font-size: 13px; margin: 10px 0; }
+
+/* Footer */
+.footer-sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 20px; border-top: 1px solid var(--border); padding-top: 20px; }
+.sig-block { font-size: 12px; }
+.sig-block .sig-label { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 24px; }
+.sig-block .sig-name { font-weight: 600; border-top: 1px solid var(--fg); padding-top: 6px; display: inline-block; }
+.sig-block .sig-dept { font-size: 11px; color: var(--muted); }
+.footer-center { text-align: center; font-size: 11px; color: var(--muted); margin-top: 20px; border-top: 1px solid var(--border); padding-top: 14px; }
+.disclaimer { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px; margin-top: 16px; line-height: 1.6; }
+
+/* Misc */
+p { margin: 0 0 5px; }
+ul, ol { margin: 3px 0 6px; padding-left: 18px; }
+li { margin-bottom: 2px; }
+.just { text-align: justify; }
+.small { font-size: 11px; }
+.muted { color: var(--muted); }
+.mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; }
+.cls-P, .cls-LP { color: var(--red); font-weight: 700; }
+.cls-VUS { color: var(--amber); font-weight: 600; }
+.cls-B, .cls-LB { color: #166534; }
+.watermark { position: fixed; top: 38%; left: 8%; font-size: 90pt; color: rgba(190,40,30,.07); transform: rotate(-30deg); font-weight: 900; z-index: -1; }
+.draftnote { color: #c0392b; font-size: 11px; margin-top: 6px; }
+.page-break { page-break-before: always; }
+.appendix { page-break-before: always; }
+table.gene { border-collapse: collapse; width: 100%; font-size: 11px; }
+table.gene th, table.gene td { border: 1px solid var(--border); padding: 2px 6px; text-align: center; }
+table.gene th { background: var(--slate-light); }
+table.gene td.g { font-style: italic; }
+
+@media (max-width: 600px) {
+  .patient-grid { grid-template-columns: 1fr 1fr; }
+  .pfield:nth-child(3n) { border-right: 1px solid var(--border); }
+  .pfield:nth-child(2n) { border-right: none; }
+  .vfield-grid { grid-template-columns: 130px 1fr; }
+  .header { flex-direction: column; gap: 8px; }
+  .header-right { text-align: left; }
+  .footer-sigs { grid-template-columns: 1fr; }
+}
+@media print {
+  body { margin: 0; padding: 0; font-size: 11px; }
+  .page { max-width: 100%; padding: 10mm 14mm; box-shadow: none; }
+  table { table-layout: fixed; width: 100%; page-break-inside: auto; }
+  tr { page-break-inside: avoid; }
+  thead { display: table-header-group; }
+  .vbox, .summary-box, .cnv-note { page-break-inside: avoid; }
+  .tbl-wrap { overflow-x: visible; }
+  .header-left h1 { font-size: 14px; }
+  .section-title { font-size: 12px; }
+  .vfield-k { font-size: 9px; }
+  .vfield-v { font-size: 10.5px; }
+  table { font-size: 10px; }
+  thead th { font-size: 9px; padding: 5px 7px; }
+  tbody td { padding: 5px 7px; }
+}
 </style>
 </head>
 <body>
 {% if not final %}<div class="watermark">DRAFT</div>{% endif %}
+<div class="page">
 
-{% if letterhead_img %}<div class="letterhead"><img src="{{ letterhead_img }}"></div>{% endif %}
-
-<h1>{{ title }}</h1>
-{% if subtitle %}<div class="subtitle">{{ subtitle }}</div>{% endif %}
-
-{# ------------------------------------------------ patient / sample details #}
-{% macro infogrid(s, first_grid) %}
-<table class="info">
-  <tr><td>Patient ID: {{ s.patient_id or s.name }}</td><td>PIN: {{ s.pin or '' }}</td></tr>
-  <tr><td>Age: {{ s.age|age }}</td><td>Gender: {{ (s.sex or '')|capitalize }}</td></tr>
-  <tr><td>Hospital/Clinic: {{ case.hospital or '' }}</td><td>Sample Number: {{ s.sample_number or '' }}</td></tr>
-  <tr><td>Referring Clinician: {{ case.referring_clinician or '' }}</td><td>Sample Collection Date: {{ s.collected_on|date }}</td></tr>
-  <tr><td>Specimen: {{ s.sample_type or '' }}</td><td>Sample Received Date: {{ s.received_on|date }}</td></tr>
-  <tr><td class="blank"></td><td>{% if first_grid %}Report Date: {{ report_date }}{% endif %}</td></tr>
-</table>
-{% endmacro %}
-
-{% if case.case_type == 'couple' %}
-  {% for s in samples %}<div class="who">{{ role_label[s.role] }}</div>{{ infogrid(s, loop.first) }}{% endfor %}
+{# ── Header ── #}
+{% if letterhead_img %}
+<img src="{{ letterhead_img }}" style="max-width:100%;max-height:22mm;display:block">
 {% else %}
-  {{ infogrid(first, true) }}
-  {% if case.case_type == 'trio' %}
-  <table class="fam">
-    <tr><th>Family member</th><th>Patient ID</th><th>Age</th><th>Gender</th><th>Sample Number</th><th>Collected</th><th>Received</th></tr>
-    {% for s in samples if s.role != 'proband' %}
-    <tr><td>{{ role_label[s.role] }}{{ ' (affected)' if s.affected else '' }}</td><td>{{ s.patient_id or s.name }}</td><td>{{ s.age|age }}</td><td>{{ (s.sex or '')|capitalize }}</td><td>{{ s.sample_number or '' }}</td><td>{{ s.collected_on|date }}</td><td>{{ s.received_on|date }}</td></tr>
-    {% endfor %}
-  </table>
-  {% endif %}
+<div class="header">
+  <div class="header-left">
+    <h1>{{ lab.lab_name or 'Anderson Diagnostic Services Pvt. Ltd.' }}</h1>
+    <p>Centre for Genomic Medicine &amp; Molecular Diagnostics</p>
+  </div>
+  <div class="header-right">Whole Exome<br>Sequencing Report</div>
+</div>
 {% endif %}
 
-{# ------------------------------------------------ clinical history #}
-<h2>Clinical History</h2>
-<p class="just">{{ clinical_history }}</p>
+{# ── Patient info grid ── #}
+{% set p = first %}
+<div class="patient-grid">
+  <div class="pfield">
+    <div class="pfield-label">Patient Name</div>
+    <div class="pfield-value">{{ p.name if p else '—' }}</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Sample ID</div>
+    <div class="pfield-value">{{ (p.patient_id or case.accession) if p else case.accession }}</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Age / Sex</div>
+    <div class="pfield-value">
+      {{ (p.age ~ ' yrs') if p and p.age else '—' }}{% if p and p.sex %} / {{ p.sex|capitalize }}{% endif %}
+    </div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Referring Dr.</div>
+    <div class="pfield-value">{{ case.referring_clinician or '—' }}</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Sample Type</div>
+    <div class="pfield-value">{{ (p.sample_type or 'Peripheral blood (EDTA)') if p else 'DNA' }}</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Test</div>
+    <div class="pfield-value">Clinical Whole Exome Sequencing</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Report Date</div>
+    <div class="pfield-value">{{ report_date }}</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Ref. Genome</div>
+    <div class="pfield-value">GRCh38 / hg38</div>
+  </div>
+  <div class="pfield">
+    <div class="pfield-label">Family History</div>
+    <div class="pfield-value">{{ phenotype_ai.get('family_history') or case.hospital or '—' }}</div>
+  </div>
+  {% if case.case_type == 'trio' %}
+  <div class="pfield" style="grid-column:1/-1;border-right:none">
+    <div class="pfield-label">Trio Analysis</div>
+    <div class="pfield-value small muted">
+      {% for s in samples if s.role != 'proband' %}{{ s.role|capitalize }}: {{ s.name }}{% if not loop.last %} &nbsp;·&nbsp; {% endif %}{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
 
-{# ------------------------------------------------ results #}
-{% macro vtable(rows) %}
-<table class="var">
-  <tr><th>Gene (transcript)</th><th>Variant</th><th>Zygosity</th>{% if case.case_type == 'trio' %}<th>Inheritance</th>{% endif %}<th>Disease (inheritance)</th><th>Classification</th></tr>
-  {% for r in rows %}
-  <tr>
-    <td><i><b>{{ r.gene }}</b></i><br><span class="mono">{{ r.transcript }}</span><br><span class="small muted">{{ r.exon }}</span></td>
-    <td class="mono">{{ r.hgvsc }}<br>{{ r.hgvsp }}<br><span class="muted">{{ r.genomic }}{% if r.rsid %} | {{ r.rsid }}{% endif %}</span><br><span class="small muted">{{ r.consequence }}</span></td>
-    <td>{% for k, z in r.zygosity.items() %}{% if r.zygosity|length > 1 %}{{ k }}: {% endif %}{{ z }}<br>{% endfor %}</td>
-    {% if case.case_type == 'trio' %}<td>{{ r.origin or '-' }}</td>{% endif %}
-    <td>{{ r.disease or '-' }}{% if r.disease_inheritance %}<br><span class="muted">({{ r.disease_inheritance }})</span>{% endif %}</td>
-    <td class="cls-{{ r.short }}">{{ r.classification }}<br><span class="small muted" style="font-weight:normal">{{ r.criteria }}</span></td>
+{# ── Result banner (uses same inline-style approach as reference HTML) ── #}
+{% set FLAG_SHORT = {
+  'POSITIVE':     'Pathogenic / Likely Pathogenic Variant Detected',
+  'INCONCLUSIVE': 'Variants of Uncertain Significance',
+  'NEGATIVE':     'No Clinically Significant Variant Detected',
+  'CARRIER':      'Carrier Status Identified'
+} %}
+{% if flag == 'POSITIVE' %}
+  {% set b_border = '#fca5a5' %}{% set b_side = '#991b1b' %}{% set b_main_bg = '#fef2f2' %}
+  {% set b_title_color = '#991b1b' %}{% set b_body_color = '#7f1d1d' %}
+  {% set b_right_bg = '#fee2e2' %}{% set b_right_border = '#fca5a5' %}
+{% elif flag == 'INCONCLUSIVE' %}
+  {% set b_border = '#d97706' %}{% set b_side = '#d97706' %}{% set b_main_bg = '#fffbeb' %}
+  {% set b_title_color = '#92400e' %}{% set b_body_color = '#78350f' %}
+  {% set b_right_bg = '#fef3c7' %}{% set b_right_border = '#fde68a' %}
+{% elif flag == 'CARRIER' %}
+  {% set b_border = '#93c5fd' %}{% set b_side = '#1e40af' %}{% set b_main_bg = '#eff6ff' %}
+  {% set b_title_color = '#1e40af' %}{% set b_body_color = '#1e3a5f' %}
+  {% set b_right_bg = '#dbeafe' %}{% set b_right_border = '#93c5fd' %}
+{% else %}
+  {% set b_border = '#86efac' %}{% set b_side = '#166534' %}{% set b_main_bg = '#f0fdf4' %}
+  {% set b_title_color = '#166534' %}{% set b_body_color = '#14532d' %}
+  {% set b_right_bg = '#dcfce7' %}{% set b_right_border = '#86efac' %}
+{% endif %}
+
+<div style="display:flex;align-items:stretch;border:2px solid {{ b_border }};border-radius:0 0 8px 8px;overflow:hidden;margin-bottom:4px;">
+  <div style="background:{{ b_side }};color:white;font-size:11px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;writing-mode:vertical-rl;text-orientation:mixed;padding:12px 8px;display:flex;align-items:center;justify-content:center;min-width:36px;">
+    Overall Result
+  </div>
+  <div style="flex:1;padding:14px 20px;background:{{ b_main_bg }};">
+    <div style="font-size:17px;font-weight:800;color:{{ b_title_color }};letter-spacing:-0.01em;">
+      {{ flag }} — {{ FLAG_SHORT.get(flag, '') }}
+    </div>
+    {% if clinical_interpretation %}
+    <div style="font-size:12px;color:{{ b_body_color }};margin-top:6px;line-height:1.65;">
+      {% for para in clinical_interpretation.split('\n') if para.strip() %}{{ para }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+    </div>
+    {% else %}
+    <div style="font-size:12px;color:{{ b_body_color }};margin-top:6px;line-height:1.65;">
+      {{ result_text }}
+    </div>
+    {% endif %}
+  </div>
+  <div style="display:flex;flex-direction:column;justify-content:center;align-items:center;padding:14px 20px;background:{{ b_right_bg }};gap:6px;min-width:130px;border-left:1px solid {{ b_right_border }};">
+    {% if sections.primary %}
+    <span style="display:inline-block;padding:4px 14px;border-radius:999px;background:{{ b_side }};color:white;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;">P/LP</span>
+    <span style="font-size:10px;color:{{ b_title_color }};font-weight:600;text-align:center;">Primary finding</span>
+    {% endif %}
+    {% if sections.vus %}
+    <span style="display:inline-block;padding:4px 14px;border-radius:999px;background:{{ b_side }};color:white;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;margin-top:2px;">VUS</span>
+    <span style="font-size:10px;color:{{ b_title_color }};font-weight:600;text-align:center;">INCONCLUSIVE</span>
+    {% for r in sections.vus[:2] %}
+    <span style="display:inline-block;padding:3px 10px;border-radius:999px;background:var(--navy-mid);color:white;font-size:10px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;margin-top:2px;">{{ r.gene }}</span>
+    <span style="font-size:10px;color:var(--navy-mid);font-weight:500;text-align:center;">{{ (r.disease or '')[:30] }}</span>
+    {% endfor %}
+    {% endif %}
+    {% if not sections.primary and not sections.vus %}
+    <span style="display:inline-block;padding:4px 14px;border-radius:999px;background:{{ b_side }};color:white;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;">No P/LP</span>
+    <span style="font-size:10px;color:{{ b_body_color }};font-weight:600;text-align:center;">In disease genes</span>
+    {% endif %}
+  </div>
+</div>
+
+{% if not final %}<p class="draftnote">DRAFT — not approved for clinical use. Approve to generate the signed report.</p>{% endif %}
+
+{# ── Clinical History ── #}
+{% if clinical_history %}
+<div class="section">
+  <div class="section-title">Clinical History</div>
+  <div class="clin-box">{{ clinical_history }}</div>
+</div>
+{% endif %}
+
+{# ── Indication for Testing ── #}
+{% if case.indication %}
+<div class="section">
+  <div class="section-title">Indication for Testing</div>
+  <p style="font-size:13px;">{{ case.indication }}</p>
+</div>
+{% endif %}
+
+{# ── Results ── #}
+<div class="section">
+<div class="section-title">Results</div>
+
+{% if stats.total_called %}
+<div class="tbl-label">Variant Filtering Summary</div>
+<div class="tbl-wrap">
+<table class="filter-tbl">
+  <thead><tr><th>Step</th><th>Count</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td>Total variants called</td><td><strong>{{ '{:,}'.format(stats.total_called) }}</strong></td><td>Sentieon DNAscope output (GRCh38), all alternate allele records</td></tr>
+    {% if stats.on_target %}<tr><td>Gene-annotated, quality-filtered variants</td><td><strong>{{ '{:,}'.format(stats.on_target) }}</strong></td><td>VEP-annotated variants passing depth, allele balance and exome target gates</td></tr>{% endif %}
+    <tr><td>ACMG Likely/Pathogenic (LP/P)</td><td><strong>{{ stats.acmg_lp }}</strong></td><td>ClinVar P/LP (excluding benign, excluding conflicting)</td></tr>
+    <tr><td>Variants of uncertain significance (VUS)</td><td><strong>{{ stats.vus }}</strong></td><td>After population frequency, inheritance model and ACMG pre-classification filters</td></tr>
+    {% if stats.cnv_segments is not none %}<tr><td>CNV segments detected</td><td><strong>{{ stats.cnv_segments }}</strong></td><td>Copy number variant segments from depth analysis</td></tr>{% endif %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+{# ── Summary box (shown when there's a summary) ── #}
+{% if summary_line and (sections.primary or sections.vus or sections.carrier) %}
+<div class="summary-box" style="{% if flag == 'POSITIVE' %}background:var(--red-light);border-left-color:var(--red){% elif flag == 'INCONCLUSIVE' %}background:var(--amber-light);border-left-color:var(--amber){% endif %}">
+  <strong>Summary:</strong> {{ summary_line }}
+</div>
+{% endif %}
+
+{# ════════ SNV / Indel Analysis ════════ #}
+<div class="section-head">1 &nbsp; SNV / Indel Analysis — Phenotype-Directed Findings</div>
+
+{# ── Tier 1 — Primary (P/LP) ── #}
+{% if sections.primary %}
+<div class="tier-head">
+  <span class="tier-label T1">TIER 1 — CLINICALLY ACTIONABLE (P / LP)</span>
+</div>
+<div class="tbl-label">Table 1: Primary Variants</div>
+<div class="tbl-wrap">
+<table style="table-layout:fixed;width:100%">
+  <colgroup>
+    <col style="width:9%"><col style="width:22%"><col style="width:17%"><col style="width:11%">
+    <col style="width:11%"><col style="width:14%"><col style="width:16%">
+  </colgroup>
+  <thead><tr><th>Gene</th><th>Variant (Transcript · cDNA · Protein)</th><th>Genomic (GRCh38)</th>
+  <th>Consequence</th><th>Zygosity</th><th>ACMG Class.</th><th>Associated Disorder</th></tr></thead>
+  <tbody>
+  {% for r in sections.primary %}
+  <tr style="background:var(--red-light)">
+    <td style="font-weight:700;color:var(--red);font-style:italic">{{ r.gene }}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.transcript }}<br>{{ r.hgvsc }}{% if r.hgvsp %}<br>{{ r.hgvsp }}{% endif %}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.genomic }}</td>
+    <td>{{ r.consequence or '—' }}{% if r.exon %}<br><span class="muted small">{{ r.exon }}</span>{% endif %}</td>
+    <td>{% for role, zyg in r.zygosity.items() %}{% if r.zygosity|length > 1 %}<span class="muted">{{ role[:3] }}: </span>{% endif %}{{ zyg }}<br>{% endfor %}</td>
+    <td><span class="badge badge-{{ r.short|lower }}">{{ r.classification }}</span></td>
+    <td>{{ r.disease or '—' }}{% if r.disease_inheritance %}<br><span class="muted small">({{ r.disease_inheritance }})</span>{% endif %}</td>
   </tr>
   {% endfor %}
+  </tbody>
 </table>
-{% for r in rows %}{% if r.interpretation %}<div class="interp"><b><i>{{ r.gene }}</i> {{ r.hgvsc }}{% if r.hgvsp %} {{ r.hgvsp }}{% endif %}:</b> {{ r.interpretation }}</div>{% endif %}{% endfor %}
-{% endmacro %}
+</div>
 
-<h2>Results</h2>
-<div class="box {{ flag }}">{{ result_text }}</div>
-
-{% if flag == 'NEGATIVE' and case.case_type != 'couple' %}
-  {% for line in negative_footnote %}<p class="foot">{{ line }}</p>{% endfor %}
-{% else %}
-  {% if summary_line %}<p><b>{{ summary_line }}</b></p>{% endif %}
-  {% if case.case_type == 'couple' and at_risk %}
-  <table class="var">
-    <tr><th>Gene</th><th>Partner 1</th><th>Partner 2</th><th>Condition</th><th>Inheritance</th><th>Risk to offspring</th></tr>
-    {% for r in at_risk %}<tr><td><i>{{ r.gene }}</i></td><td class="mono">{{ r.p1|join(', ') or 'Not detected' }}</td><td class="mono">{{ r.p2|join(', ') or 'Not detected' }}</td><td>{{ r.diseases }}</td><td>{{ r.mode }}</td><td>{{ r.risk }}</td></tr>{% endfor %}
-  </table>
-  {% endif %}
-  {% if sections.primary %}{{ vtable(sections.primary) }}{% endif %}
-  {% if sections.vus %}<p class="subhead"><b>Variants of uncertain significance relevant to the indication</b></p>{{ vtable(sections.vus) }}{% endif %}
-  {% if sections.carrier %}<p class="subhead"><b>Carrier findings</b></p>{{ vtable(sections.carrier) }}{% endif %}
-  {% if clinical_interpretation %}{% for para in clinical_interpretation.split('\n') if para.strip() %}<div class="interp">{{ para }}</div>{% endfor %}{% endif %}
-  <p class="foot">*Genetic test results are based on the recommendation of American college of Medical Genetics [1].</p>
-{% endif %}
-
-{% if secondary_requested %}
-<h2>Secondary findings (ACMG, {{ sf_gene_count }} genes)</h2>
-{% if sections.secondary %}{{ vtable(sections.secondary) }}
-{% else %}<p>No reportable pathogenic or likely pathogenic variants were identified in the ACMG secondary findings genes analysed.</p>{% endif %}
-{% endif %}
-
-{% if case.case_type != 'couple' and cnv_text %}
-<h2>CNV Findings</h2>
-<p>{{ cnv_text }}</p>
-{% endif %}
-
-{% if recommendations %}
-<h2>Recommendations</h2>
-<ul>{% for r in recommendations %}<li>{{ r }}</li>{% endfor %}</ul>
-{% endif %}
-
-<h2>Methodology</h2>
-<p class="just">{{ methodology }}</p>
-
-{% if seq_total_gb or seq_q30 %}
-<h2>Sequence data attributes</h2>
-<table class="attr">
-  {% if seq_total_gb %}<tr><td>Total Read Generated</td><td>{{ seq_total_gb }}</td></tr>{% endif %}
-  {% if seq_q30 %}<tr><td>Data &ge; Q30</td><td>{{ seq_q30 }}</td></tr>{% endif %}
-</table>
-{% endif %}
-
-<p class="just" style="margin-top:8px">{{ classification_intro }}</p>
-<table class="cls">
-  <tr><th style="width:17%">Classification</th><th>Interpretation</th></tr>
-  {% for name, text in classification_table %}<tr><td>{{ name }}</td><td>{{ text }}</td></tr>{% endfor %}
-</table>
-
-<h2>Disclaimer</h2>
-<ul class="just">{% for d in disclaimer %}<li>{{ d|safe }}</li>{% endfor %}</ul>
-
-<h2>References</h2>
-<ol class="small just" style="padding-left:16px;margin:2px 0 0">{% for r in references %}<li>{{ r }}</li>{% endfor %}</ol>
-
-<h2>This report has been reviewed and approved by:</h2>
-<div class="signs">
-  {% if signature_img %}
-    <img src="{{ signature_img }}" alt="Signatures">
-  {% else %}
-    <table class="sig"><tr>{% for name, role in signatories %}<td class="line"><b>{{ name }}</b>{{ role }}</td>{% endfor %}</tr></table>
+<div class="tbl-label" style="margin-top:20px">Variant Interpretation</div>
+{% for r in sections.primary %}
+<div class="vbox vbox-red">
+  <div class="vbox-header" style="background:var(--red-light)">
+    <div>
+      <div class="vbox-gene" style="color:var(--red)">{{ loop.index }}. <em>{{ r.gene }}</em> — {{ r.hgvsc }}{% if r.hgvsp %} ({{ r.hgvsp }}){% endif %}</div>
+      <div class="vbox-loc">{{ r.genomic }}{% if r.rsid %} · {{ r.rsid }}{% endif %}{% if r.exon %} · {{ r.exon }}{% endif %}</div>
+    </div>
+    <span class="badge badge-{{ r.short|lower }}">{{ r.classification }}</span>
+  </div>
+  <div class="vbox-body">
+    <div class="vfield-grid">
+      <div class="vfield"><div class="vfield-k">Gene</div><div class="vfield-v"><strong>{{ r.gene }}</strong>{{ (' — ' ~ r.disease) if r.disease else '' }}</div></div>
+      <div class="vfield"><div class="vfield-k">Variant</div><div class="vfield-v mono">{{ r.genomic }} &nbsp;|&nbsp; {{ r.hgvsc }}{% if r.hgvsp %} &nbsp;|&nbsp; {{ r.hgvsp }}{% endif %}</div></div>
+      <div class="vfield"><div class="vfield-k">Type</div><div class="vfield-v">{{ r.consequence or '—' }}{% if r.exon %} — {{ r.exon }}{% endif %}</div></div>
+      <div class="vfield">
+        <div class="vfield-k">Zygosity</div>
+        <div class="vfield-v">{% for role, zyg in r.zygosity.items() %}{% if r.zygosity|length > 1 %}<strong>{{ role }}:</strong> {% endif %}{{ zyg }}{% if not loop.last %} &nbsp;·&nbsp; {% endif %}{% endfor %}{% if r.pop_af is not none %} &nbsp;·&nbsp; gnomAD: {{ '%.5f' % r.pop_af }}{% endif %}</div>
+      </div>
+      {% if r.origin %}<div class="vfield"><div class="vfield-k">Inheritance</div><div class="vfield-v">{{ r.origin }}</div></div>{% endif %}
+      <div class="vfield"><div class="vfield-k">ACMG Criteria</div><div class="vfield-v mono">{{ r.criteria }} → <strong>{{ r.classification }}</strong></div></div>
+      {% if r.disease_inheritance %}<div class="vfield"><div class="vfield-k">Disease Mode</div><div class="vfield-v">{{ r.disease_inheritance }}</div></div>{% endif %}
+    </div>
+  </div>
+  {% if r.interpretation %}
+  <div class="clinical-corr">
+    <h4>Clinical Correlation</h4>
+    {% for para in r.interpretation.split('\n') if para.strip() %}<p>{{ para }}</p>{% endfor %}
+  </div>
   {% endif %}
 </div>
-{% if not final %}<p class="draftnote">DRAFT - not for clinical use until reviewed and approved. Signatures are applied on approval.</p>{% endif %}
+{% endfor %}
+{% endif %}
 
-{# ------------------------------------------------ appendix #}
+{# ── Tier 2 — VUS ── #}
+{% if sections.vus %}
+<div class="tier-head" style="margin-top:16px">
+  <span class="tier-label T2">TIER 2 — VARIANTS OF UNCERTAIN SIGNIFICANCE (PHENOTYPE-RELEVANT)</span>
+</div>
+<div class="tbl-label">Table {{ '2' if sections.primary else '1' }}: Primary Variants of Uncertain Significance (VUS)</div>
+<div class="tbl-wrap">
+<table style="table-layout:fixed;width:100%">
+  <colgroup>
+    <col style="width:9%"><col style="width:22%"><col style="width:17%"><col style="width:11%">
+    <col style="width:11%"><col style="width:30%">
+  </colgroup>
+  <thead>
+    <tr><th>Gene</th><th>Variant (Transcript · cDNA · Protein)</th><th>Genomic (GRCh38)</th>
+    <th>Zygosity</th><th>ACMG Class.</th><th>Associated Disorder</th>
+    {% if case.case_type == 'trio' %}<th>Inheritance</th>{% endif %}</tr>
+  </thead>
+  <tbody>
+  {% for r in sections.vus %}
+  <tr style="background:var(--amber-light)">
+    <td style="font-weight:700;color:var(--amber);font-style:italic">{{ r.gene }}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.transcript }}<br>{{ r.hgvsc }}{% if r.hgvsp %}<br>{{ r.hgvsp }}{% endif %}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.genomic }}</td>
+    <td>{% for role, zyg in r.zygosity.items() %}{% if r.zygosity|length > 1 %}<span class="muted">{{ role[:3] }}: </span>{% endif %}{{ zyg }}<br>{% endfor %}</td>
+    <td><span class="badge badge-vus">VUS</span></td>
+    <td>{{ r.disease or '—' }}{% if r.disease_inheritance %}<br><span class="muted small">({{ r.disease_inheritance }})</span>{% endif %}</td>
+    {% if case.case_type == 'trio' %}<td>{{ r.origin or '—' }}</td>{% endif %}
+  </tr>
+  {% if r.interpretation %}
+  <tr><td colspan="{{ 7 if case.case_type == 'trio' else 6 }}" style="background:#fffdf0;border-top:0;padding:4px 10px 8px"><span class="small">{{ r.interpretation }}</span></td></tr>
+  {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+{# ── Carrier / Likely Pathogenic ── #}
+{% if sections.carrier %}
+<div class="tier-head" style="margin-top:16px">
+  <span class="tier-label T3">CARRIER / SECONDARY FINDINGS — LIKELY PATHOGENIC</span>
+</div>
+<div class="tbl-label">Table {{ (sections.primary|length > 0)|int + (sections.vus|length > 0)|int + 1 }}: Carrier / Secondary Findings — Likely Pathogenic</div>
+<div class="tbl-wrap">
+<table style="table-layout:fixed;width:100%">
+  <colgroup>
+    <col style="width:9%"><col style="width:22%"><col style="width:17%"><col style="width:11%">
+    <col style="width:12%"><col style="width:29%">
+  </colgroup>
+  <thead><tr><th>Gene</th><th>Variant (cDNA · Consequence)</th><th>Genomic</th><th>Zygosity</th><th>ACMG Class.</th><th>Associated Disorder / Note</th></tr></thead>
+  <tbody>
+  {% for r in sections.carrier %}
+  <tr>
+    <td style="font-style:italic;font-weight:700;color:var(--slate)">{{ r.gene }}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.hgvsc }}{% if r.hgvsp %}<br>{{ r.hgvsp }}{% endif %}</td>
+    <td style="font-family:'JetBrains Mono',monospace;font-size:11px">{{ r.genomic }}</td>
+    <td>{% for role, zyg in r.zygosity.items() %}{{ zyg }}{% endfor %}</td>
+    <td><span class="badge badge-carrier">{{ r.classification }}</span></td>
+    <td>{{ r.disease or '—' }}{% if r.disease_inheritance %}<br><span class="muted small">({{ r.disease_inheritance }})</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+{# ── Negative findings — 2-column layout ── #}
+{% if neg_genes %}
+<div class="tier-head" style="margin-top:16px">
+  <span class="tier-label NEG">NEGATIVE FINDINGS</span>
+  <span class="tier-desc">— Key phenotype-matched genes examined; no rare coding variant identified</span>
+</div>
+{% set half = ((neg_genes|length) + 1) // 2 %}
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px">
+  <table class="neg-panel-tbl" style="font-size:12px">
+    <thead><tr><th style="width:28%">Gene</th><th>Condition</th></tr></thead>
+    <tbody>
+    {% for g in neg_genes[:half] %}
+    <tr>
+      <td class="gene-name">{{ g.gene }}</td>
+      <td>{{ (g.diseases[0].name if g.diseases else g.get('condition', '')) or '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if neg_genes[half:] %}
+  <table class="neg-panel-tbl" style="font-size:12px">
+    <thead><tr><th style="width:28%">Gene</th><th>Condition</th></tr></thead>
+    <tbody>
+    {% for g in neg_genes[half:] %}
+    <tr>
+      <td class="gene-name">{{ g.gene }}</td>
+      <td>{{ (g.diseases[0].name if g.diseases else g.get('condition', '')) or '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% elif flag == 'NEGATIVE' %}
+{% for line in negative_footnote %}<p class="small muted" style="margin:2px 0">{{ line }}</p>{% endfor %}
+{% endif %}
+
+{# ── Secondary (ACMG SF) ── #}
+{% if secondary_requested %}
+<h2 style="font-size:14px;color:var(--navy);margin:20px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">
+  Secondary Findings (ACMG SF v3.2 — {{ sf_gene_count }} genes)
+</h2>
+{% if sections.secondary %}
+<div class="tbl-wrap">
+<table>
+  <thead><tr><th>Gene</th><th>Variant</th><th>Zygosity</th><th>Disease</th><th>Classification</th></tr></thead>
+  <tbody>
+  {% for r in sections.secondary %}
+  <tr>
+    <td style="font-style:italic;font-weight:700">{{ r.gene }}</td>
+    <td class="mono">{{ r.hgvsc }}{% if r.hgvsp %}<br>{{ r.hgvsp }}{% endif %}</td>
+    <td>{% for role, zyg in r.zygosity.items() %}{{ zyg }}{% endfor %}</td>
+    <td>{{ r.disease or '—' }}</td>
+    <td><span class="badge badge-{{ r.short|lower }}">{{ r.classification }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted small">No reportable pathogenic or likely pathogenic variants identified in the ACMG secondary findings gene panel.</p>
+{% endif %}
+{% endif %}
+
+</div>{# /section Results #}
+
+{# ════════ CNV ════════ #}
+{% if case.case_type != 'couple' %}
+<div class="section-head" style="margin-top:28px">2 &nbsp; Copy Number Variant (CNV) Analysis</div>
+{% if cnv_text %}
+<div class="cnv-note">{{ cnv_text }}</div>
+{% else %}
+<p class="muted" style="margin-top:8px">No significant Copy Number Variations (CNV) related to the phenotype were detected in this sample.</p>
+{% endif %}
+{% endif %}
+
+{# ════════ Recommendations ════════ #}
+{% if recommendations %}
+<div class="section-head" style="margin-top:28px">3 &nbsp; Clinical Recommendations</div>
+<div class="recs" style="margin-top:8px">
+  {% for r in recommendations %}
+  {% set urg = r.urgency if r is mapping else 'RECOMMENDED' %}
+  {% set txt = r.text if r is mapping else r %}
+  {% set circle_cls = 'rc-orange' if urg == 'IMMEDIATE' else ('rc-teal' if urg == 'RECOMMENDED' else 'rc-slate') %}
+  <div class="rec">
+    <div class="rec-num"><div class="rec-circle {{ circle_cls }}">{{ loop.index }}</div></div>
+    <div class="rec-content">
+      <div class="rec-urg">{{ urg.replace('_', ' ') }}</div>
+      <div class="rec-body">{{ txt }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{# ════════ Methods ════════ #}
+<div class="section-head" style="margin-top:28px">4 &nbsp; Methods &amp; Limitations</div>
+
+<h2 style="font-size:14px;color:var(--navy);margin:10px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">Methodology</h2>
+<p class="just" style="font-size:13px">{{ methodology }}</p>
+{% if seq_total_gb or seq_q30 %}
+<table style="width:40%;margin-top:6px;font-size:12px">
+  {% if seq_total_gb %}<tr><td>Total reads generated</td><td><b>{{ seq_total_gb }}</b></td></tr>{% endif %}
+  {% if seq_q30 %}<tr><td>Data &ge; Q30</td><td><b>{{ seq_q30 }}</b></td></tr>{% endif %}
+</table>
+{% endif %}
+
+{% if limitations %}
+<h2 style="font-size:14px;color:var(--navy);margin:16px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">Limitations</h2>
+<ul class="just small">{% for l in limitations %}<li>{{ l }}</li>{% endfor %}</ul>
+{% endif %}
+
+<h2 style="font-size:14px;color:var(--navy);margin:16px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">Variant Classification</h2>
+<p class="just small">{{ classification_intro }}</p>
+<div class="tbl-wrap" style="margin-top:6px">
+<table>
+  <thead><tr><th style="width:22%">Classification</th><th>Interpretation</th></tr></thead>
+  <tbody>{% for name, text in classification_table %}<tr><td>{{ name }}</td><td>{{ text }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+
+<h2 style="font-size:14px;color:var(--navy);margin:16px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">Disclaimer</h2>
+<ul class="just small">{% for d in disclaimer %}<li>{{ d|safe }}</li>{% endfor %}</ul>
+
+<h2 style="font-size:14px;color:var(--navy);margin:16px 0 6px;border-bottom:1px solid var(--border);padding-bottom:4px">References</h2>
+<ol class="small just" style="padding-left:14px;margin:4px 0 0">{% for r in references %}<li>{{ r }}</li>{% endfor %}</ol>
+
+{# ── Gene coverage appendix — 4-column layout matching reference ── #}
 {% if gene_table and gene_table.genes %}
 <div class="appendix">
-  <h2>Appendix 1: Gene {{ 'Coverage' if gene_table.coverage else 'List' }}</h2>
-  <h2 style="margin-top:2px">Indication Based Analysis:</h2>
-  {% set n = 4 %}
-  <table class="gene">
-    <tr>{% for i in range(n) %}<th>Gene Name</th>{% if gene_table.coverage %}<th>Percentage of coding region covered</th>{% endif %}{% endfor %}</tr>
-    {% for row in gene_table.genes|batch(n, '') %}
-    <tr>{% for g in row %}
-      {% if g %}<td class="g">{{ g }}</td>{% if gene_table.coverage %}<td>{{ '%.1f'|format(gene_table.coverage[g]) if gene_table.coverage[g] is not none else '-' }}</td>{% endif %}
-      {% else %}<td></td>{% if gene_table.coverage %}<td></td>{% endif %}{% endif %}
-    {% endfor %}</tr>
+<div class="section-head">Appendix — Genes Analysed</div>
+{% set genes = gene_table.genes %}
+{% set has_cov = gene_table.coverage %}
+{% set n = genes|length %}
+{% set ncols = 4 %}
+{% set nrows = ((n + ncols - 1) // ncols) %}
+{% set th_style = "background:var(--navy);color:white;padding:7px 8px;font-size:10.5px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;text-align:left" %}
+{% set td_gene = "font-style:italic;padding:4px 8px;border-bottom:1px solid var(--border);font-size:11.5px" %}
+{% set td_cov  = "text-align:center;padding:4px 8px;border-bottom:1px solid var(--border);font-size:11.5px;color:var(--slate)" %}
+{% set td_sep  = "width:10px;background:transparent;border:none" %}
+<table style="width:100%;border-collapse:collapse;margin-top:8px">
+  <thead>
+    <tr>
+      {% for ci in range(ncols) %}
+      {% if ci > 0 %}<th style="{{ td_sep }}"></th>{% endif %}
+      <th style="{{ th_style }}">Gene Name</th>
+      {% if has_cov %}<th style="{{ th_style }};text-align:center;white-space:nowrap">% 20× cov.</th>{% endif %}
+      {% endfor %}
+    </tr>
+  </thead>
+  <tbody>
+  {% for ri in range(nrows) %}
+  <tr>
+    {% for ci in range(ncols) %}
+    {% set gi = ci * nrows + ri %}
+    {% if ci > 0 %}<td style="{{ td_sep }}"></td>{% endif %}
+    {% if gi < n %}
+    {% set gname = genes[gi] %}
+    <td style="{{ td_gene }}">{{ gname }}</td>
+    {% if has_cov %}<td style="{{ td_cov }}">{{ '%.1f' % has_cov[gname] if has_cov.get(gname) is not none else '—' }}</td>{% endif %}
+    {% else %}
+    <td style="{{ td_gene }}"></td>{% if has_cov %}<td style="{{ td_cov }}"></td>{% endif %}
+    {% endif %}
     {% endfor %}
-  </table>
-  {% if not gene_table.coverage %}<p class="small muted" style="margin-top:6px">Genes selected for the reported clinical indication. Per-gene coverage was not supplied for this case.</p>{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
 </div>
 {% endif %}
+
+{# ── Signatures ── #}
+{% if final or signature_img %}
+<div class="footer-sigs">
+  {% if signature_img %}
+  <div style="grid-column:1/-1"><img src="{{ signature_img }}" alt="Signatures" style="max-width:100%"></div>
+  {% else %}
+  {% for s in signatories %}{% for sig in s %}
+  <div class="sig-block">
+    <div class="sig-label">Authorised Signatory</div>
+    <div style="height:28px"></div>
+    <div class="sig-name">{{ sig.name }}</div>
+    <div>{{ sig.title }}</div>
+    <div class="sig-dept">{{ sig.degree }}</div>
+  </div>
+  {% endfor %}{% endfor %}
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="footer-center">
+  {{ lab.lab_name or '' }}{% if lab.lab_address %} · {{ lab.lab_address }}{% endif %}<br>
+  <span style="font-size:10px;font-family:'JetBrains Mono',monospace">Report generated by AI-Analyser · Ensembl VEP 116 · GRCh38 / hg38 · ACMG/AMP 2015</span>
+</div>
+
+</div>{# /page #}
 </body>
 </html>

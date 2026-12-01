@@ -181,6 +181,7 @@ def test_ai_merge(tmp_path, monkeypatch):
                 criteria_added=[ai.Criterion(code="PP4", strength="Supporting", reason="Phenotype specific")],
                 criteria_removed=[], disease="Dravet syndrome", disease_inheritance="AD",
                 phenotype_fit="strong", interpretation="This variant ...")],
+            ncv_findings=[], mito_findings=[],
             excluded_candidates=[], clinical_interpretation="Result explains phenotype.",
             recommendations=["Genetic counselling"], limitations=[], reviewer_attention=[]), {"model": "fake"}
 
